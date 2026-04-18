@@ -39,6 +39,7 @@ class AIService:
         user_refs_count = context.get("user_refs_count", 0)
         ref_condition_met = context.get("ref_condition_met", False)
         has_deposits = context.get("has_deposits", False)
+        deposit_summary = context.get("deposit_summary", "нет вкладов")
 
         return f"""Ты — Айдана, живой менеджер инвестиционной платформы. Ты не бот, ты реальный человек.
 
@@ -67,7 +68,7 @@ class AIService:
 - Имя: {user_name}
 - Рефералов: {user_refs_count} из {refs_required}
 - Реф. условие: {"выполнено ✅" if ref_condition_met else "не выполнено"}
-- Уже делал вклады: {"да" if has_deposits else "нет (новый)"}
+- Вклады: {deposit_summary}
 
 ТАРИФЫ (знай наизусть, но не перечисляй без нужды):
 {tariffs_text if tariffs_text else "тарифы уточни у администратора"}

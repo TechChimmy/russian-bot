@@ -36,6 +36,10 @@ DEPOSIT_KEYWORDS = [
     "салым салгым", "инвестициялагым", "салым жасагым", "кантип салуу керек",
     "кантип баштоо", "салым салам", "инвестициялайм",
     "кантип инвестиция", "салым жасайм",
+    # Кыргызские с "депозит"
+    "депозит кылалы", "депозит кылам", "депозит кылгым", "депозит жасайм",
+    "депозит жасайлы", "депозит салгым", "депозит салам",
+    "депозит жасалы", "депозит ачалы",
 ]
 
 # Слова подтверждения (да/согласен) — используются в контексте
@@ -53,6 +57,13 @@ BOT_DEPOSIT_PHRASES = [
     "оформим", "попробуем", "начнём", "начнем", "вложим", "тариф",
     "показать тариф", "выбери тариф", "давай начнём", "давай оформим",
     "оформляем", "кеттик", "баштайлыбы", "тандап", "тандайсың",
+]
+
+# Фразы в ответе ИИ означающие что он обещал показать тарифы прямо сейчас
+AI_SHOW_TARIFFS_PHRASES = [
+    "варианттарды көрсөтөм", "варианты", "смотри что есть", "карап көрчу",
+    "тарифтерди", "покажу варианты", "сейчас покажу", "азыр көрсөтөм",
+    "вот смотри", "смотри 👇", "карап көр", "варианттарды",
 ]
 
 
@@ -131,12 +142,22 @@ async def get_context(db: Database, user: User) -> dict:
         refs_count = refs_count_result.scalar() or 0
 
         deposits_result = await session.execute(
-            select(func.count(Deposit.id)).where(
-                and_(Deposit.user_id == user.id,
-                     Deposit.status.in_([DepositStatus.CONFIRMED, DepositStatus.PAID]))
-            )
+            select(Deposit).where(Deposit.user_id == user.id).order_by(Deposit.created_at.desc()).limit(5)
         )
-        deposit_count = deposits_result.scalar() or 0
+        all_deposits = deposits_result.scalars().all()
+        deposit_count = len(all_deposits)
+
+    # Формируем краткую историю вкладов для ИИ
+    deposit_summary_parts = []
+    for d in all_deposits:
+        status_text = {
+            "pending": "⏳ ожидает проверки",
+            "confirmed": "✅ активен",
+            "rejected": "❌ отклонён",
+            "paid": "💸 выплачен",
+        }.get(str(d.status.value if hasattr(d.status, 'value') else d.status), str(d.status))
+        deposit_summary_parts.append(f"{int(d.amount)} сом — {status_text}")
+    deposit_summary = "; ".join(deposit_summary_parts) if deposit_summary_parts else "нет вкладов"
 
     return {
         "user_name": user.full_name or user.username or "друг",
@@ -145,6 +166,7 @@ async def get_context(db: Database, user: User) -> dict:
         "refs_required": int(refs_setting.value) if refs_setting else 5,
         "director_contact": director.value if director else "@director",
         "has_deposits": deposit_count > 0,
+        "deposit_summary": deposit_summary,
         "tariffs": [
             {
                 "name": t.name,
@@ -884,8 +906,14 @@ async def ai_chat(message: Message, state: FSMContext, db: Database, config):
     await message.answer(response)
     await save_message(db, user, response, "bot")
 
-    # Detect deposit intent: прямое или контекстное (ИИ позвал + пользователь согласился)
-    if detect_deposit_intent(message.text, last_bot_text):
+    # Показываем тарифы если:
+    # 1. Пользователь прямо сказал что хочет вложить
+    # 2. ИИ позвал + пользователь согласился (контекст)
+    # 3. ИИ в своём ответе обещал показать варианты — показываем сразу
+    user_intent = detect_deposit_intent(message.text, last_bot_text)
+    ai_promised = any(p in response.lower() for p in AI_SHOW_TARIFFS_PHRASES)
+
+    if user_intent or ai_promised:
         await asyncio.sleep(1.0)
         await show_tariffs(message, state, db, user)
     else:
