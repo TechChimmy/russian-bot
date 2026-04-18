@@ -592,6 +592,20 @@ async def enter_amount(message: Message, state: FSMContext, db: Database, config
     await state.set_state(DepositStates.uploading_receipt)
 
 
+async def _ai_step_reply(message: Message, db: Database, user: User, system_hint: str) -> str:
+    """Генерирует живой ответ ИИ для шагов вклада."""
+    ai = get_ai_service()
+    context = await get_context(db, user)
+    msgs = [{"role": "user", "content": f"[СИСТЕМНАЯ ПОДСКАЗКА ДЛЯ ТЕБЯ, НЕ ДЛЯ ПОЛЬЗОВАТЕЛЯ: {system_hint}]\n\nПользователь написал: {message.text}"}]
+    typing_task = asyncio.create_task(_keep_typing(message.bot, message.chat.id, 12))
+    try:
+        resp = await ai.get_response(msgs, context, max_tokens=200)
+    finally:
+        typing_task.cancel()
+    await asyncio.sleep(min(len(resp) / 60, 2.0))
+    return resp
+
+
 @router.message(DepositStates.uploading_receipt, F.photo)
 async def upload_receipt(message: Message, state: FSMContext, db: Database, config, bot=None):
     photo = message.photo[-1]
@@ -605,7 +619,12 @@ async def upload_receipt(message: Message, state: FSMContext, db: Database, conf
         duplicate = dup_result.scalars().first()
 
     if duplicate:
-        await message.answer("этот чек уже был загружен, отправь другой")
+        async with db.get_session() as session:
+            user_result = await session.execute(select(User).where(User.telegram_id == message.from_user.id))
+            user = user_result.scalars().first()
+        resp = await _ai_step_reply(message, db, user,
+            "пользователь отправил чек который уже использовался ранее. Скажи что этот чек уже есть в системе и попроси другой. Коротко и живо.")
+        await message.answer(resp)
         return
 
     await state.update_data(check_photo_id=file_id, check_hash=check_hash)
@@ -614,24 +633,43 @@ async def upload_receipt(message: Message, state: FSMContext, db: Database, conf
 
 
 @router.message(DepositStates.uploading_receipt)
-async def wrong_receipt_format(message: Message):
-    await message.answer("отправь фотографию чека (скриншот)")
+async def wrong_receipt_format(message: Message, state: FSMContext, db: Database, config):
+    """Пользователь написал текст вместо фото — ИИ объясняет живо."""
+    async with db.get_session() as session:
+        user_result = await session.execute(select(User).where(User.telegram_id == message.from_user.id))
+        user = user_result.scalars().first()
+    if not user:
+        await message.answer("напиши /start")
+        return
+    resp = await _ai_step_reply(message, db, user,
+        "пользователь должен отправить ФОТО (скриншот) чека о переводе денег, но вместо этого написал текст. "
+        "Объясни ему живо и дружелюбно что нужна именно фотография. "
+        "Если он написал что-то на кыргызском языке или не понимает — объясни на том же языке. "
+        "Не повторяй одно и то же — скажи иначе если он уже написал 'не понимаю'.")
+    await message.answer(resp)
 
 
 @router.message(DepositStates.collecting_investor_name)
-async def collect_investor_name(message: Message, state: FSMContext):
-    if len(message.text.strip()) < 5:
-        await message.answer("напиши полное ФИО")
+async def collect_investor_name(message: Message, state: FSMContext, db: Database, config):
+    text = message.text.strip() if message.text else ""
+    if len(text) < 5:
+        async with db.get_session() as session:
+            user_result = await session.execute(select(User).where(User.telegram_id == message.from_user.id))
+            user = user_result.scalars().first()
+        resp = await _ai_step_reply(message, db, user,
+            "пользователь должен написать своё полное ФИО (минимум имя и фамилия), но написал слишком мало. "
+            "Попроси полное ФИО коротко и живо.")
+        await message.answer(resp)
         return
 
-    await state.update_data(investor_full_name=message.text.strip())
+    await state.update_data(investor_full_name=text)
     await message.answer("какой банк для выплаты? (например: Mbank, ЭЛКАРТ):")
     await state.set_state(DepositStates.collecting_payout_bank)
 
 
 @router.message(DepositStates.collecting_payout_bank)
 async def collect_payout_bank(message: Message, state: FSMContext):
-    await state.update_data(payout_bank=message.text.strip())
+    await state.update_data(payout_bank=message.text.strip() if message.text else "")
     await message.answer("и номер телефона или карты для выплаты:")
     await state.set_state(DepositStates.collecting_payout_phone)
 
@@ -662,17 +700,20 @@ async def collect_payout_phone(message: Message, state: FSMContext, db: Database
             payout_date=data["payout_date"],
             investor_full_name=data["investor_full_name"],
             payout_bank=data["payout_bank"],
-            payout_phone=message.text.strip(),
+            payout_phone=message.text.strip() if message.text else "",
         )
         session.add(deposit)
         await session.commit()
         await session.refresh(deposit)
 
-    await message.answer(
+    completion_msg = (
         "всё, заявка отправлена ⏳\n\n"
         "администратор проверит чек, обычно это до 30 минут. "
         "как подтвердят — сразу напишу тебе 🙂"
     )
+    await message.answer(completion_msg)
+    # Сохраняем в историю чата чтобы ИИ знал что произошло
+    await save_message(db, user, f"[вклад оформлен: {int(data['amount'])} сом, тариф {tariff.name}, ожидает подтверждения]", "bot")
 
     if bot:
         async with db.get_session() as session:
