@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Профиль пользователя{% endblock %}
+{% block content %}
+<a href="{{ url_for('users') }}" style="color: #64748b; text-decoration:none; font-size:14px;">← Назад к списку</a>
+<h1 class="page-title" style="margin-top:12px;">👤 {{ user.full_name or user.username or 'Пользователь' }}</h1>
+
+<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
+    <div class="card">
+        <div class="card-title">Данные</div>
+        <table>
+            <tr><td style="color:#64748b; width:140px;">Telegram ID</td><td>{{ user.telegram_id }}</td></tr>
+            <tr><td style="color:#64748b;">Username</td><td>@{{ user.username or '—' }}</td></tr>
+            <tr><td style="color:#64748b;">ФИО</td><td>{{ user.full_name or '—' }}</td></tr>
+            <tr><td style="color:#64748b;">Телефон</td><td>{{ user.phone or '—' }}</td></tr>
+            <tr><td style="color:#64748b;">Язык</td><td>{{ user.language }}</td></tr>
+            <tr><td style="color:#64748b;">Регистрация</td><td>{{ user.registered_at[:16] }}</td></tr>
+            <tr><td style="color:#64748b;">Реф. условие</td><td>{{ '✅ Выполнено' if user.ref_condition_met else '❌ Нет' }}</td></tr>
+            <tr><td style="color:#64748b;">Статус</td>
+                <td>
+                    {% if user.status == 'blocked' %}
+                    <span class="badge badge-rejected">Заблокирован</span>
+                    {% else %}
+                    <span class="badge badge-confirmed">Активен</span>
+                    {% endif %}
+                </td>
+            </tr>
+        </table>
+        
+        <div style="margin-top: 16px; display: flex; gap: 8px;">
+            {% if user.status == 'blocked' %}
+            <form method="POST" action="{{ url_for('unblock_user', user_id=user.id) }}">
+                <button type="submit" class="btn btn-success btn-sm">✅ Разблокировать</button>
+            </form>
+            {% else %}
+            <form method="POST" action="{{ url_for('block_user', user_id=user.id) }}" onsubmit="return confirm('Заблокировать?')">
+                <button type="submit" class="btn btn-danger btn-sm">🚫 Заблокировать</button>
+            </form>
+            {% endif %}
+        </div>
+    </div>
+    
+    <div class="card">
+        <div class="card-title">Вклады ({{ deposits|length }})</div>
+        {% for d in deposits %}
+        <div style="border-bottom: 1px solid #334155; padding: 10px 0;">
+            <div style="display: flex; justify-content: space-between;">
+                <span>{{ d.tariff_name }}</span>
+                <span class="badge badge-{{ d.status }}">{{ d.status }}</span>
+            </div>
+            <div style="font-size: 13px; color: #94a3b8; margin-top: 4px;">
+                {{ "{:,.0f}".format(d.amount) }} сом
+                {% if d.payout_amount %} → {{ "{:,.0f}".format(d.payout_amount) }} сом{% endif %}
+            </div>
+            {% if d.investor_full_name %}
+            <div style="font-size: 12px; color: #64748b;">{{ d.investor_full_name }} | {{ d.payout_bank }} / {{ d.payout_phone }}</div>
+            {% endif %}
+            <div style="font-size: 12px; color: #475569;">{{ d.created_at[:16] }}</div>
+        </div>
+        {% else %}
+        <div style="color: #64748b;">Вкладов нет</div>
+        {% endfor %}
+    </div>
+</div>
+
+<div class="card" style="margin-top: 20px;">
+    <div class="card-title">История чата (последние 100 сообщений)</div>
+    <div style="max-height: 500px; overflow-y: auto;">
+        {% for msg in messages %}
+        <div style="display: flex; {{ 'justify-content: flex-end;' if msg.sender == 'user' else '' }} margin-bottom: 8px;">
+            <div style="
+                max-width: 70%; padding: 10px 14px; border-radius: 12px; font-size: 14px;
+                {{ 'background: #1d4ed8; color: white;' if msg.sender == 'user' else 'background: #334155; color: #e2e8f0;' }}
+            ">
+                {% if msg.text %}{{ msg.text }}{% else %}<i style="color:#64748b">📷 Фото</i>{% endif %}
+                <div style="font-size: 10px; opacity: 0.6; margin-top: 4px; text-align: right;">{{ msg.created_at[11:16] }}</div>
+            </div>
+        </div>
+        {% else %}
+        <div style="color: #64748b;">Сообщений нет</div>
+        {% endfor %}
+    </div>
+</div>
+{% endblock %}

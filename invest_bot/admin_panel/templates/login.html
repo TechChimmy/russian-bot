@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Вход — ИнвестБот Панель</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+        .login-box { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 40px; width: 380px; }
+        h1 { font-size: 24px; font-weight: 700; color: #38bdf8; margin-bottom: 8px; }
+        p { color: #64748b; font-size: 14px; margin-bottom: 28px; }
+        label { font-size: 13px; color: #94a3b8; display: block; margin-bottom: 6px; }
+        input { width: 100%; background: #0f172a; border: 1px solid #334155; color: #e2e8f0; border-radius: 8px; padding: 12px; font-size: 14px; margin-bottom: 16px; }
+        button { width: 100%; background: #2563eb; color: white; border: none; border-radius: 8px; padding: 12px; font-size: 16px; font-weight: 600; cursor: pointer; }
+        button:hover { background: #1d4ed8; }
+        .error { background: #7f1d1d; color: #fca5a5; border: 1px solid #dc2626; border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; font-size: 13px; }
+    </style>
+</head>
+<body>
+    <div class="login-box">
+        <h1>💰 ИнвестБот</h1>
+        <p>Панель администратора</p>
+        
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+        <div class="error">{{ message }}</div>
+        {% endfor %}
+        {% endwith %}
+        
+        <form method="POST">
+            <label>Ваш Telegram ID</label>
+            <input type="text" name="telegram_id" placeholder="123456789" required>
+            <label>Пароль</label>
+            <input type="password" name="password" placeholder="••••••••" required>
+            <button type="submit">Войти →</button>
+        </form>
+    </div>
+</body>
+</html>

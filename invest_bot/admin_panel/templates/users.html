@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Пользователи{% endblock %}
+{% block content %}
+<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px;">
+    <h1 class="page-title" style="margin:0">👥 Пользователи</h1>
+    <a href="{{ url_for('export_users') }}" class="btn btn-primary btn-sm">📥 Экспорт CSV</a>
+</div>
+
+<div class="card" style="margin-bottom: 16px;">
+    <form method="GET" style="display: flex; gap: 12px;">
+        <input type="text" name="search" value="{{ search }}" placeholder="Поиск по имени, username, ID..." style="margin:0; flex:1;">
+        <button type="submit" class="btn btn-primary" style="white-space:nowrap;">🔍 Найти</button>
+    </form>
+</div>
+
+<div class="card" style="padding: 0; overflow: hidden;">
+    <table>
+        <thead>
+            <tr>
+                <th>Пользователь</th>
+                <th>Telegram ID</th>
+                <th>Регистрация</th>
+                <th>Рефералов</th>
+                <th>Вкладов</th>
+                <th>Статус</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for u in users %}
+            <tr>
+                <td>
+                    <div style="font-weight:600;">{{ u.full_name or '—' }}</div>
+                    <div style="font-size:12px; color:#64748b;">@{{ u.username or 'нет' }}</div>
+                </td>
+                <td style="font-family: monospace; color: #64748b;">{{ u.telegram_id }}</td>
+                <td style="color: #94a3b8; font-size: 13px;">{{ u.registered_at[:10] }}</td>
+                <td>
+                    <span style="color: {{ '#4ade80' if u.ref_condition_met else '#94a3b8' }};">
+                        {{ u.refs_count }}
+                        {% if u.ref_condition_met %}✅{% endif %}
+                    </span>
+                </td>
+                <td>{{ u.active_deps }}</td>
+                <td>
+                    {% if u.status == 'blocked' %}
+                    <span class="badge badge-rejected">Заблокирован</span>
+                    {% else %}
+                    <span class="badge badge-confirmed">Активен</span>
+                    {% endif %}
+                </td>
+                <td>
+                    <a href="{{ url_for('user_detail', user_id=u.id) }}" class="btn btn-sm" style="background:#334155;">Подробнее</a>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}
