@@ -712,6 +712,8 @@ async def collect_payout_phone(message: Message, state: FSMContext, db: Database
         "как подтвердят — сразу напишу тебе 🙂"
     )
     await message.answer(completion_msg)
+    # Сразу сбрасываем FSM чтобы следующее сообщение не попало в этот обработчик
+    await state.set_state(ChatStates.chatting)
     # Сохраняем в историю чата чтобы ИИ знал что произошло
     await save_message(db, user, f"[вклад оформлен: {int(data['amount'])} сом, тариф {tariff.name}, ожидает подтверждения]", "bot")
 
@@ -747,7 +749,6 @@ async def collect_payout_phone(message: Message, state: FSMContext, db: Database
             except Exception as e:
                 logger.error(f"Failed to notify admin {admin.telegram_id}: {e}")
 
-    await state.set_state(ChatStates.chatting)
     await save_message(db, user, f"заявка на вклад {data['amount']} сом ({tariff.name})", "user")
 
 

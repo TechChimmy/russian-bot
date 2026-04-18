@@ -41,7 +41,7 @@ class User(Base):
     registered_at = Column(DateTime, default=datetime.utcnow)
     referrer_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     ref_condition_met = Column(Boolean, default=False)
-    status = Column(SAEnum(UserStatus), default=UserStatus.ACTIVE)
+    status = Column(SAEnum(UserStatus, values_callable=lambda x: [e.value for e in x]), default=UserStatus.ACTIVE)
     payment_bank = Column(String(255), nullable=True)
     payment_phone = Column(String(100), nullable=True)
 
@@ -88,7 +88,7 @@ class Deposit(Base):
     amount = Column(Float, nullable=False)
     check_photo_id = Column(String(500), nullable=True)
     check_hash = Column(String(64), nullable=True)
-    status = Column(SAEnum(DepositStatus), default=DepositStatus.PENDING)
+    status = Column(SAEnum(DepositStatus, values_callable=lambda x: [e.value for e in x]), default=DepositStatus.PENDING)
     admin_comment = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     confirmed_at = Column(DateTime, nullable=True)
@@ -132,7 +132,7 @@ class Admin(Base):
     id = Column(Integer, primary_key=True)
     telegram_id = Column(BigInteger, unique=True, nullable=False)
     name = Column(String(255), nullable=True)
-    role = Column(SAEnum(AdminRole), default=AdminRole.MODERATOR)
+    role = Column(SAEnum(AdminRole, values_callable=lambda x: [e.value for e in x]), default=AdminRole.MODERATOR)
     added_at = Column(DateTime, default=datetime.utcnow)
 
     logs = relationship("AdminLog", back_populates="admin")
