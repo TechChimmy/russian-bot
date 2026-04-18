@@ -484,9 +484,9 @@ def settings():
 @admin_required
 def statistics():
     db = get_db()
-    growth = db.execute("SELECT DATE(registered_at) as date,COUNT(*) as count FROM users WHERE registered_at>=datetime('now','-30 days') GROUP BY DATE(registered_at) ORDER BY date").fetchall()
-    by_tariff = db.execute("SELECT t.name,COUNT(d.id) as count,COALESCE(SUM(d.amount),0) as total FROM tariffs t LEFT JOIN deposits d ON t.id=d.tariff_id AND d.status IN ('confirmed','paid') GROUP BY t.id,t.name").fetchall()
-    top_refs = db.execute("SELECT u.full_name,u.username,COUNT(r.id) as refs_count FROM users u LEFT JOIN users r ON r.referrer_id=u.id GROUP BY u.id HAVING refs_count>0 ORDER BY refs_count DESC LIMIT 10").fetchall()
+    growth = [dict(r) for r in db.execute("SELECT DATE(registered_at) as date,COUNT(*) as count FROM users WHERE registered_at>=datetime('now','-30 days') GROUP BY DATE(registered_at) ORDER BY date").fetchall()]
+    by_tariff = [dict(r) for r in db.execute("SELECT t.name,COUNT(d.id) as count,COALESCE(SUM(d.amount),0) as total FROM tariffs t LEFT JOIN deposits d ON t.id=d.tariff_id AND d.status IN ('confirmed','paid') GROUP BY t.id,t.name").fetchall()]
+    top_refs = [dict(r) for r in db.execute("SELECT u.full_name,u.username,COUNT(r.id) as refs_count FROM users u LEFT JOIN users r ON r.referrer_id=u.id GROUP BY u.id HAVING refs_count>0 ORDER BY refs_count DESC LIMIT 10").fetchall()]
     db.close()
     return render_template("statistics.html", growth=growth, by_tariff=by_tariff, top_refs=top_refs)
 
