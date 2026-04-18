@@ -484,11 +484,152 @@ def settings():
 @admin_required
 def statistics():
     db = get_db()
+    date_from = request.args.get("from", "").strip()
+    date_to = request.args.get("to", "").strip()
+
+    where_in = "d.status IN ('confirmed','paid')"
+    where_paid = "d.status='paid'"
+    range_in = ""
+    range_paid = ""
+    params_in = []
+    params_paid = []
+    if date_from:
+        range_in += " AND DATE(d.confirmed_at) >= ?"
+        params_in.append(date_from)
+        range_paid += " AND DATE(d.paid_at) >= ?"
+        params_paid.append(date_from)
+    if date_to:
+        range_in += " AND DATE(d.confirmed_at) <= ?"
+        params_in.append(date_to)
+        range_paid += " AND DATE(d.paid_at) <= ?"
+        params_paid.append(date_to)
+
+    # Aggregate totals
+    cash_in_row = db.execute(f"SELECT COALESCE(SUM(d.amount),0) as v, COUNT(*) as c FROM deposits d WHERE {where_in}{range_in}", params_in).fetchone()
+    cash_out_row = db.execute(f"SELECT COALESCE(SUM(d.payout_amount),0) as v, COUNT(*) as c FROM deposits d WHERE {where_paid}{range_paid}", params_paid).fetchone()
+    pending_row = db.execute("SELECT COALESCE(SUM(amount),0) as v, COUNT(*) as c FROM deposits WHERE status='pending'").fetchone()
+    active_row = db.execute("SELECT COALESCE(SUM(payout_amount),0) as v, COUNT(*) as c FROM deposits WHERE status='confirmed'").fetchone()
+    rejected_row = db.execute("SELECT COUNT(*) as c, COALESCE(SUM(amount),0) as v FROM deposits WHERE status='rejected'").fetchone()
+
+    cash_in = float(cash_in_row["v"] or 0)
+    cash_out = float(cash_out_row["v"] or 0)
+    net = cash_in - cash_out
+
+    # Today / 7d / 30d
+    period_stats = []
+    for label, days in [("Сегодня", 0), ("7 дней", 7), ("30 дней", 30)]:
+        if days == 0:
+            cond_in = "DATE(confirmed_at) = DATE('now','localtime')"
+            cond_out = "DATE(paid_at) = DATE('now','localtime')"
+        else:
+            cond_in = f"confirmed_at >= datetime('now','-{days} days')"
+            cond_out = f"paid_at >= datetime('now','-{days} days')"
+        ci = db.execute(f"SELECT COALESCE(SUM(amount),0) v, COUNT(*) c FROM deposits WHERE status IN ('confirmed','paid') AND {cond_in}").fetchone()
+        co = db.execute(f"SELECT COALESCE(SUM(payout_amount),0) v, COUNT(*) c FROM deposits WHERE status='paid' AND {cond_out}").fetchone()
+        period_stats.append({
+            "label": label,
+            "in_amount": float(ci["v"] or 0), "in_count": ci["c"],
+            "out_amount": float(co["v"] or 0), "out_count": co["c"],
+            "net": float(ci["v"] or 0) - float(co["v"] or 0),
+        })
+
+    # User growth chart (30 days)
     growth = [dict(r) for r in db.execute("SELECT DATE(registered_at) as date,COUNT(*) as count FROM users WHERE registered_at>=datetime('now','-30 days') GROUP BY DATE(registered_at) ORDER BY date").fetchall()]
-    by_tariff = [dict(r) for r in db.execute("SELECT t.name,COUNT(d.id) as count,COALESCE(SUM(d.amount),0) as total FROM tariffs t LEFT JOIN deposits d ON t.id=d.tariff_id AND d.status IN ('confirmed','paid') GROUP BY t.id,t.name").fetchall()]
+
+    # Daily cash flow (last 30 days)
+    cashflow_in = [dict(r) for r in db.execute("SELECT DATE(confirmed_at) as date, COALESCE(SUM(amount),0) as v FROM deposits WHERE status IN ('confirmed','paid') AND confirmed_at>=datetime('now','-30 days') GROUP BY DATE(confirmed_at) ORDER BY date").fetchall()]
+    cashflow_out = [dict(r) for r in db.execute("SELECT DATE(paid_at) as date, COALESCE(SUM(payout_amount),0) as v FROM deposits WHERE status='paid' AND paid_at>=datetime('now','-30 days') GROUP BY DATE(paid_at) ORDER BY date").fetchall()]
+
+    # By tariff
+    by_tariff = [dict(r) for r in db.execute("""
+        SELECT t.name,
+               COUNT(d.id) as count,
+               COALESCE(SUM(d.amount),0) as total_in,
+               COALESCE(SUM(d.payout_amount),0) as total_out,
+               COALESCE(SUM(CASE WHEN d.status='paid' THEN d.payout_amount ELSE 0 END),0) as paid_out
+        FROM tariffs t LEFT JOIN deposits d ON t.id=d.tariff_id AND d.status IN ('confirmed','paid')
+        GROUP BY t.id,t.name
+        ORDER BY total_in DESC
+    """).fetchall()]
+
+    # Top investors
+    top_investors = [dict(r) for r in db.execute("""
+        SELECT u.full_name, u.username, u.telegram_id, u.id,
+               COUNT(d.id) as cnt,
+               COALESCE(SUM(d.amount),0) as total_in,
+               COALESCE(SUM(d.payout_amount),0) as total_due
+        FROM users u JOIN deposits d ON d.user_id=u.id
+        WHERE d.status IN ('confirmed','paid')
+        GROUP BY u.id ORDER BY total_in DESC LIMIT 10
+    """).fetchall()]
+
+    # Top referrers
     top_refs = [dict(r) for r in db.execute("SELECT u.full_name,u.username,COUNT(r.id) as refs_count FROM users u LEFT JOIN users r ON r.referrer_id=u.id GROUP BY u.id HAVING refs_count>0 ORDER BY refs_count DESC LIMIT 10").fetchall()]
+
+    # Upcoming payouts (next 14 days)
+    upcoming = [dict(r) for r in db.execute("""
+        SELECT d.id, d.payout_date, d.payout_amount, d.payout_bank, d.payout_phone,
+               d.investor_full_name, u.full_name, u.username, u.telegram_id
+        FROM deposits d JOIN users u ON u.id=d.user_id
+        WHERE d.status='confirmed' AND DATE(d.payout_date) <= DATE('now','+14 days')
+        ORDER BY d.payout_date ASC LIMIT 50
+    """).fetchall()]
+    upcoming_total = sum(float(r["payout_amount"] or 0) for r in upcoming)
+
+    # Recent transactions log (last 50)
+    recent_tx = [dict(r) for r in db.execute("""
+        SELECT d.id, d.amount, d.payout_amount, d.status, d.confirmed_at, d.paid_at, d.created_at,
+               t.name as tariff_name, u.full_name, u.username, u.telegram_id,
+               d.payout_bank, d.payout_phone, d.investor_full_name
+        FROM deposits d JOIN users u ON u.id=d.user_id LEFT JOIN tariffs t ON t.id=d.tariff_id
+        WHERE d.status IN ('confirmed','paid')
+        ORDER BY COALESCE(d.paid_at, d.confirmed_at, d.created_at) DESC LIMIT 50
+    """).fetchall()]
+
+    # Status breakdown
+    status_breakdown = [dict(r) for r in db.execute("SELECT status, COUNT(*) as c, COALESCE(SUM(amount),0) as total FROM deposits GROUP BY status").fetchall()]
+
+    # Users count
+    users_total = db.execute("SELECT COUNT(*) c FROM users").fetchone()["c"]
+    users_active = db.execute("SELECT COUNT(DISTINCT user_id) c FROM deposits WHERE status IN ('confirmed','paid')").fetchone()["c"]
+
     db.close()
-    return render_template("statistics.html", growth=growth, by_tariff=by_tariff, top_refs=top_refs)
+    return render_template("statistics.html",
+        growth=growth, by_tariff=by_tariff, top_refs=top_refs, top_investors=top_investors,
+        cash_in=cash_in, cash_out=cash_out, net=net,
+        cash_in_count=cash_in_row["c"], cash_out_count=cash_out_row["c"],
+        pending_amount=float(pending_row["v"] or 0), pending_count=pending_row["c"],
+        active_amount=float(active_row["v"] or 0), active_count=active_row["c"],
+        rejected_count=rejected_row["c"], rejected_amount=float(rejected_row["v"] or 0),
+        period_stats=period_stats,
+        cashflow_in=cashflow_in, cashflow_out=cashflow_out,
+        upcoming=upcoming, upcoming_total=upcoming_total,
+        recent_tx=recent_tx, status_breakdown=status_breakdown,
+        users_total=users_total, users_active=users_active,
+        date_from=date_from, date_to=date_to,
+    )
+
+@app.route("/api/export/transactions")
+@full_admin_required
+def export_transactions():
+    db = get_db()
+    rows = db.execute("""
+        SELECT d.id, d.amount, d.payout_amount, d.status, d.created_at, d.confirmed_at, d.paid_at, d.payout_date,
+               t.name as tariff_name, u.full_name, u.username, u.telegram_id,
+               d.investor_full_name, d.payout_bank, d.payout_phone
+        FROM deposits d JOIN users u ON u.id=d.user_id LEFT JOIN tariffs t ON t.id=d.tariff_id
+        ORDER BY d.created_at DESC
+    """).fetchall()
+    db.close()
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["ID","Сумма (приход)","Выплата","Статус","Тариф","Создан","Подтверждён","Выплачен","Дата выплаты","ФИО юзера","Username","TG ID","ФИО инвестора","Банк выплаты","Телефон/счёт"])
+    for r in rows:
+        w.writerow([r["id"], r["amount"], r["payout_amount"], r["status"], r["tariff_name"] or "",
+                    r["created_at"] or "", r["confirmed_at"] or "", r["paid_at"] or "", r["payout_date"] or "",
+                    r["full_name"] or "", r["username"] or "", r["telegram_id"],
+                    r["investor_full_name"] or "", r["payout_bank"] or "", r["payout_phone"] or ""])
+    return Response("\ufeff" + out.getvalue(), mimetype="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=transactions.csv"})
 
 @app.route("/api/export/users")
 @full_admin_required
