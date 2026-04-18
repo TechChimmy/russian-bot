@@ -470,8 +470,42 @@ async def cmd_profile(message: Message, db: Database):
 
 
 @router.message(Command("deposits"))
+@router.message(Command("my_deposits"))
 async def cmd_deposits(message: Message, db: Database):
     await show_my_deposits(message, db)
+
+
+@router.message(Command("menu"))
+async def cmd_menu(message: Message, state: FSMContext, db: Database):
+    await state.set_state(ChatStates.chatting)
+    text = (
+        "📋 <b>Меню</b>\n\n"
+        "/deposit — сделать новый вклад\n"
+        "/my_deposits — мои вклады и выплаты\n"
+        "/profile — мой профиль\n"
+        "/referral — реферальная ссылка\n"
+        "/help — как это работает\n\n"
+        "А вообще просто пиши сюда — я помогу 🙂"
+    )
+    await message.answer(text, parse_mode="HTML")
+
+
+@router.message(Command("help"))
+async def cmd_help(message: Message, state: FSMContext, db: Database):
+    await state.set_state(ChatStates.chatting)
+    text = (
+        "💡 <b>Как всё работает</b>\n\n"
+        "1. Выбираешь тариф и переводишь сумму на наши реквизиты\n"
+        "2. Присылаешь сюда скрин чека о переводе\n"
+        "3. Админ подтверждает — вклад активируется\n"
+        "4. По окончании срока тарифа выплата приходит "
+        "<b>автоматически</b> на твои сохранённые реквизиты "
+        "(банк + номер телефона). Никаких заявок на вывод писать не нужно\n\n"
+        "Чтобы поменять реквизиты — напиши «поменять реквизиты».\n"
+        "Чтобы пригласить друзей — /referral\n"
+        "Все вопросы — пиши прямо сюда, я отвечу 🙂"
+    )
+    await message.answer(text, parse_mode="HTML")
 
 
 async def show_referral_info(message: Message, db: Database):
