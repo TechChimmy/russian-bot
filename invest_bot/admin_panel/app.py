@@ -2,6 +2,8 @@ from flask import Flask, render_template, request, redirect, url_for, session, f
 from functools import wraps
 from datetime import datetime, timedelta
 import csv, io, os
+from urllib.request import urlopen
+from urllib.error import URLError
 
 app = Flask(__name__)
 app.secret_key = os.getenv("ADMIN_PANEL_SECRET", "change_this_secret")
@@ -33,6 +35,26 @@ def full_admin_required(f):
             return redirect(url_for("dashboard"))
         return f(*args, **kwargs)
     return decorated
+
+@app.route("/photo/<path:file_id>")
+@admin_required
+def telegram_photo(file_id):
+    """Прокси для показа фото чеков из Telegram."""
+    import json
+    token = os.getenv("BOT_TOKEN", "")
+    try:
+        with urlopen(f"https://api.telegram.org/bot{token}/getFile?file_id={file_id}", timeout=10) as r:
+            data = json.loads(r.read())
+        if not data.get("ok"):
+            return Response("Фото не найдено", status=404)
+        file_path = data["result"]["file_path"]
+        with urlopen(f"https://api.telegram.org/file/bot{token}/{file_path}", timeout=15) as img:
+            content = img.read()
+        content_type = "image/png" if file_path.endswith(".png") else "image/jpeg"
+        return Response(content, content_type=content_type)
+    except Exception as e:
+        return Response(f"Ошибка: {e}", status=500)
+
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
