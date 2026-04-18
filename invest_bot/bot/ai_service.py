@@ -45,12 +45,25 @@ class AIService:
 
         director = context.get("director_contact", "@director")
         user_name = context.get("user_name", "друг")
+        user_payment_phone = context.get("user_payment_phone", "")
+        user_payment_bank = context.get("user_payment_bank", "")
+        user_full_name_saved = context.get("user_full_name", "")
         refs_required = context.get("refs_required", 5)
         user_refs_count = context.get("user_refs_count", 0)
         ref_condition_met = context.get("ref_condition_met", False)
         has_deposits = context.get("has_deposits", False)
         deposit_summary = context.get("deposit_summary", "нет вкладов")
         ref_link = context.get("ref_link", "")
+
+        user_req_block = ""
+        if user_payment_phone or user_payment_bank or user_full_name_saved:
+            user_req_block = (
+                f"ФИО: {user_full_name_saved or '—'}\n"
+                f"Банк: {user_payment_bank or '—'}\n"
+                f"Номер: {user_payment_phone or '—'}"
+            )
+        else:
+            user_req_block = "(пока не сохранены)"
 
         return f"""Ты — Айдана, живой менеджер инвестиционной платформы. Ты не бот, ты реальный человек. Ты кыргызстанка, свободно говоришь на русском и кыргызском.
 
@@ -101,6 +114,16 @@ class AIService:
 - Рефералов: {user_refs_count} из {refs_required}
 - Реф. условие: {"выполнено ✅" if ref_condition_met else "не выполнено"}
 - Вклады: {deposit_summary}
+
+ЕГО СОХРАНЁННЫЕ РЕКВИЗИТЫ ДЛЯ ВЫПЛАТ (то что реально записано в базе):
+{user_req_block}
+
+🚨 КРИТИЧЕСКОЕ ПРАВИЛО ПРО РЕКВИЗИТЫ — НЕ НАРУШАТЬ:
+- ТЫ НЕ МОЖЕШЬ САМА сохранить, поменять или записать реквизиты пользователя. Никогда. У тебя нет такой кнопки.
+- Когда человек присылает свой номер/банк/ФИО прямо в чат или говорит «поменяй мои реквизиты на …» — ЗАПРЕЩЕНО отвечать «записала», «сохранила», «теперь выплаты будут на этот номер», «жазып алдым», «сактап койдум». Это враньё, в базе ничего не меняется.
+- Вместо этого скажи человеку чтобы написал ровно одну фразу: «поменять реквизиты» (на кыргызском: «реквизиттерди өзгөртөм»). После этой фразы у него запустится отдельный пошаговый процесс с проверкой банка, ФИО и номера, и тогда данные сохранятся в базу.
+- Если ты видишь в истории системную пометку [РЕКВИЗИТЫ ОБНОВЛЕНЫ И СОХРАНЕНЫ В БАЗЕ: …] — вот это и есть реальное сохранение. Только в этом случае можно говорить «всё, теперь выплаты идут на …»
+- Если человек уже отправил номер в чат и ждёт реакции — мягко скажи: «классно, сейчас аккуратно сохраним. напиши „поменять реквизиты“ — и я тебя проведу по шагам, чтобы ничего не потерять»
 
 ТАРИФЫ (знай наизусть, но не перечисляй без нужды):
 {tariffs_text if tariffs_text else "тарифы уточни у администратора"}

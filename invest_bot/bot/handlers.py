@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -77,8 +78,85 @@ class DepositStates(StatesGroup):
     collecting_payout_phone = State()
 
 
+class RequisitesStates(StatesGroup):
+    waiting_phone = State()
+    waiting_bank = State()
+    waiting_fio = State()
+    confirming = State()
+
+
 class ChatStates(StatesGroup):
     chatting = State()
+
+
+# Триггеры намерения сменить/добавить реквизиты
+REQUISITES_KEYWORDS = [
+    # Русские
+    "поменять реквизит", "сменить реквизит", "новые реквизит", "обновить реквизит",
+    "изменить реквизит", "поменять номер", "сменить номер", "сменить карту",
+    "поменять карту", "новый номер", "другой номер", "другие реквизит",
+    "указать реквизит", "записать реквизит", "сохранить реквизит",
+    # Кыргызские
+    "реквизит өзгөрт", "реквизит озгорт", "реквизиттерди өзгөрт", "реквизиттерди озгорт",
+    "жаңы реквизит", "жаны реквизит", "башка реквизит", "номер алмаштыр",
+    "номер өзгөрт", "номер озгорт", "башка номер", "жаңы номер", "жаны номер",
+    "карта алмаштыр", "башка карта",
+]
+
+
+REQ_CHANGE_VERBS = ["озгорт", "өзгөрт", "смен", "помен", "обнов", "изменит", "изменить",
+                    "алмаштыр", "башка", "жаны", "жаңы", "новые", "новый", "другие", "другой",
+                    "указат", "записат", "сохран", "правил", "корректир"]
+REQ_NOUNS = ["реквизит", "номер", "карт", "счет", "счёт", "банк", "телефон"]
+
+
+def detect_requisites_intent(text: str) -> bool:
+    if not text:
+        return False
+    low = text.lower()
+    if any(kw in low for kw in REQUISITES_KEYWORDS):
+        return True
+    has_noun = any(n in low for n in REQ_NOUNS)
+    has_verb = any(v in low for v in REQ_CHANGE_VERBS)
+    return has_noun and has_verb
+
+
+def normalize_phone(text: str) -> Optional[str]:
+    """Принимает любой ввод, возвращает +996 XXX XX XX XX или None если не валидно."""
+    if not text:
+        return None
+    digits = re.sub(r"\D", "", text)
+    # +996707777777 -> 996707777777
+    if digits.startswith("996") and len(digits) == 12:
+        nat = digits[3:]
+    elif digits.startswith("0") and len(digits) == 10:
+        nat = digits[1:]
+    elif len(digits) == 9:
+        nat = digits
+    else:
+        return None
+    if len(nat) != 9 or not nat.isdigit():
+        return None
+    # формат: +996 XXX XX XX XX
+    return f"+996 {nat[0:3]} {nat[3:5]} {nat[5:7]} {nat[7:9]}"
+
+
+FIO_ALLOWED_CHARS = re.compile(r"^[А-Яа-яЁёӨөҮүҢңA-Za-z\-\s]+$")
+
+
+def validate_fio(text: str) -> Optional[str]:
+    """Возвращает нормализованное ФИО (Title Case) или None."""
+    if not text:
+        return None
+    cleaned = " ".join(text.strip().split())
+    if not FIO_ALLOWED_CHARS.match(cleaned):
+        return None
+    parts = [p for p in cleaned.split(" ") if p]
+    if len(parts) < 2:
+        return None
+    if any(len(p) < 3 for p in parts):
+        return None
+    return " ".join(p.capitalize() for p in parts)
 
 
 class AdminStates(StatesGroup):
@@ -188,6 +266,9 @@ async def get_context(db: Database, user: User, bot=None) -> dict:
 
     return {
         "user_name": user.full_name or user.username or "друг",
+        "user_payment_phone": user.payment_phone or "",
+        "user_payment_bank": user.payment_bank or "",
+        "user_full_name": user.full_name or "",
         "ref_condition_met": user.ref_condition_met,
         "user_refs_count": refs_count,
         "refs_required": int(refs_setting.value) if refs_setting else 5,
@@ -1092,20 +1173,224 @@ async def cmd_cancel(message: Message, state: FSMContext):
         await message.answer("нечего отменять")
 
 
+async def _start_requisites_flow(message: Message, state: FSMContext, db: Database, user: User, prefix_msg: str = ""):
+    """Запускает чёткий пошаговый сбор реквизитов с валидацией."""
+    intro = (
+        (prefix_msg + "\n\n" if prefix_msg else "") +
+        "Давай аккуратно запишем реквизиты для выплаты 🙂\n\n"
+        "1️⃣ Напиши номер телефона для зачисления (формат: +996 707 77 77 77, можно просто 0707777777 — я сама отформатирую)"
+    )
+    await message.answer(intro)
+    await save_message(db, user, intro, "bot")
+    await state.set_state(RequisitesStates.waiting_phone)
+
+
+@router.message(RequisitesStates.waiting_phone)
+async def req_collect_phone(message: Message, state: FSMContext, db: Database):
+    async with db.get_session() as session:
+        user_result = await session.execute(select(User).where(User.telegram_id == message.from_user.id))
+        user = user_result.scalars().first()
+    if not user:
+        await state.clear()
+        return
+    text = (message.text or "").strip()
+    if text.lower() in ("/cancel", "отмена", "отменить"):
+        await state.clear()
+        await message.answer("ок, отменила. напиши когда будешь готов 🙂")
+        await save_message(db, user, "ок, отменила. напиши когда будешь готов 🙂", "bot")
+        await state.set_state(ChatStates.chatting)
+        return
+    phone = normalize_phone(text)
+    if not phone:
+        warn = "хм, номер не распознала 🤔 нужен кыргызстанский формат: +996 707 77 77 77 или 0707777777. напиши ещё раз пожалуйста"
+        await message.answer(warn)
+        await save_message(db, user, text, "user")
+        await save_message(db, user, warn, "bot")
+        return
+    await save_message(db, user, text, "user")
+    await state.update_data(req_phone=phone)
+    ask = f"записала: {phone} 👍\n\n2️⃣ Какой банк? (Mbank, ЭЛКАРТ, Optima, Demir, О!Деньги, Балансы и т.д.)"
+    await message.answer(ask)
+    await save_message(db, user, ask, "bot")
+    await state.set_state(RequisitesStates.waiting_bank)
+
+
+@router.message(RequisitesStates.waiting_bank)
+async def req_collect_bank(message: Message, state: FSMContext, db: Database):
+    async with db.get_session() as session:
+        user_result = await session.execute(select(User).where(User.telegram_id == message.from_user.id))
+        user = user_result.scalars().first()
+    if not user:
+        await state.clear()
+        return
+    text = (message.text or "").strip()
+    if text.lower() in ("/cancel", "отмена", "отменить"):
+        await state.clear()
+        await message.answer("ок, отменила")
+        await state.set_state(ChatStates.chatting)
+        return
+    if len(text) < 2 or len(text) > 50:
+        warn = "напиши название банка одним словом — например Mbank, ЭЛКАРТ, Optima"
+        await message.answer(warn)
+        await save_message(db, user, text, "user")
+        await save_message(db, user, warn, "bot")
+        return
+    await save_message(db, user, text, "user")
+    bank = text.strip()
+    await state.update_data(req_bank=bank)
+
+    # Если ФИО уже валидное — сразу подтверждение, иначе спросим
+    existing_fio = validate_fio(user.full_name or "")
+    if existing_fio:
+        await state.update_data(req_fio=existing_fio)
+        await _show_requisites_confirm(message, state, db, user)
+    else:
+        ask = "3️⃣ Напиши полное ФИО (Имя Фамилия — минимум два слова, например: Айдана Турсунова)"
+        await message.answer(ask)
+        await save_message(db, user, ask, "bot")
+        await state.set_state(RequisitesStates.waiting_fio)
+
+
+@router.message(RequisitesStates.waiting_fio)
+async def req_collect_fio(message: Message, state: FSMContext, db: Database):
+    async with db.get_session() as session:
+        user_result = await session.execute(select(User).where(User.telegram_id == message.from_user.id))
+        user = user_result.scalars().first()
+    if not user:
+        await state.clear()
+        return
+    text = (message.text or "").strip()
+    if text.lower() in ("/cancel", "отмена", "отменить"):
+        await state.clear()
+        await message.answer("ок, отменила")
+        await state.set_state(ChatStates.chatting)
+        return
+    fio = validate_fio(text)
+    if not fio:
+        warn = ("ФИО должно быть минимум из двух слов, каждое не короче 3 букв, без цифр. "
+                "Например: Айдана Турсунова. Попробуй ещё раз 🙂")
+        await message.answer(warn)
+        await save_message(db, user, text, "user")
+        await save_message(db, user, warn, "bot")
+        return
+    await save_message(db, user, text, "user")
+    await state.update_data(req_fio=fio)
+    await _show_requisites_confirm(message, state, db, user)
+
+
+async def _show_requisites_confirm(message: Message, state: FSMContext, db: Database, user: User):
+    data = await state.get_data()
+    summary = (
+        "📋 Проверь, всё ли верно:\n\n"
+        f"👤 ФИО: <b>{data['req_fio']}</b>\n"
+        f"🏦 Банк: <b>{data['req_bank']}</b>\n"
+        f"📱 Номер: <b>{data['req_phone']}</b>\n\n"
+        "Если всё ок — напиши <b>да</b> (или «подтверждаю», «макул», «ооба»).\n"
+        "Если надо переделать — напиши <b>нет</b> (или «отмена»)."
+    )
+    await message.answer(summary, parse_mode="HTML")
+    await save_message(db, user, summary, "bot")
+    await state.set_state(RequisitesStates.confirming)
+
+
+CONFIRM_WORDS = {"да", "ок", "окей", "подтверждаю", "верно", "ага", "yes", "макул", "ооба", "туура", "жакшы"}
+DECLINE_WORDS = {"нет", "не", "отмена", "отменить", "переделать", "no", "жок", "туура эмес", "башка"}
+
+
+@router.message(RequisitesStates.confirming)
+async def req_confirm(message: Message, state: FSMContext, db: Database, bot=None):
+    async with db.get_session() as session:
+        user_result = await session.execute(select(User).where(User.telegram_id == message.from_user.id))
+        user = user_result.scalars().first()
+    if not user:
+        await state.clear()
+        return
+    text = (message.text or "").strip().lower()
+    await save_message(db, user, message.text or "", "user")
+
+    if any(w in text for w in DECLINE_WORDS):
+        await state.clear()
+        msg = "ок, ничего не сохранила. Напиши «поменять реквизиты» когда захочешь начать заново 🙂"
+        await message.answer(msg)
+        await save_message(db, user, msg, "bot")
+        await state.set_state(ChatStates.chatting)
+        return
+
+    if not any(w in text for w in CONFIRM_WORDS):
+        warn = "не поняла — напиши «да» чтобы подтвердить или «нет» чтобы отменить"
+        await message.answer(warn)
+        await save_message(db, user, warn, "bot")
+        return
+
+    data = await state.get_data()
+    phone = data.get("req_phone")
+    bank = data.get("req_bank")
+    fio = data.get("req_fio")
+
+    async with db.get_session() as session:
+        u_result = await session.execute(select(User).where(User.id == user.id))
+        u = u_result.scalars().first()
+        u.payment_phone = phone
+        u.payment_bank = bank
+        if fio:
+            u.full_name = fio
+        await session.commit()
+
+    done = (
+        "✅ Всё сохранено! Теперь все выплаты будут приходить сюда:\n\n"
+        f"👤 {fio}\n🏦 {bank}\n📱 {phone}"
+    )
+    await message.answer(done)
+    await save_message(db, user, done, "bot")
+    await save_message(db, user,
+        f"[РЕКВИЗИТЫ ОБНОВЛЕНЫ И СОХРАНЕНЫ В БАЗЕ: ФИО={fio}, банк={bank}, тел={phone}. Используй эти данные при ответах]",
+        "bot"
+    )
+
+    if bot:
+        try:
+            handle = f"@{user.username}" if user.username else (user.full_name or f"id={user.telegram_id}")
+            admin_text = (
+                f"🔄 <b>Обновлены реквизиты</b>\n"
+                f"👤 {handle} (id={user.telegram_id})\n"
+                f"ФИО: {fio}\n🏦 Банк: {bank}\n📱 {phone}"
+            )
+            await notify_admins(bot, db, admin_text)
+        except Exception as e:
+            logger.error(f"notify admins about requisites update failed: {e}")
+
+    await state.set_state(ChatStates.chatting)
+
+
 @router.message(ChatStates.chatting)
 @router.message(F.text & ~F.text.startswith("/"))
 async def ai_chat(message: Message, state: FSMContext, db: Database, config):
-    # Skip if in deposit FSM states
+    # Skip if in deposit FSM states or requisites FSM
     current_state = await state.get_state()
-    deposit_states = [s.state for s in [
+    blocked_states = [s.state for s in [
         DepositStates.entering_amount,
         DepositStates.uploading_receipt,
         DepositStates.collecting_investor_name,
         DepositStates.collecting_payout_bank,
         DepositStates.collecting_payout_phone,
+        RequisitesStates.waiting_phone,
+        RequisitesStates.waiting_bank,
+        RequisitesStates.waiting_fio,
+        RequisitesStates.confirming,
     ]]
-    if current_state in deposit_states:
+    if current_state in blocked_states:
         return
+
+    # Триггер: смена реквизитов
+    text = (message.text or "")
+    if detect_requisites_intent(text):
+        async with db.get_session() as session:
+            ur = await session.execute(select(User).where(User.telegram_id == message.from_user.id))
+            u = ur.scalars().first()
+        if u and u.status != UserStatus.BLOCKED:
+            await save_message(db, u, text, "user")
+            await _start_requisites_flow(message, state, db, u, "Конечно, поменяем 👍")
+            return
 
     async with db.get_session() as session:
         user_result = await session.execute(
