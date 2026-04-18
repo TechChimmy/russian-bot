@@ -881,10 +881,17 @@ async def freeform_receipt_photo(message: Message, state: FSMContext, db: Databa
     for m in recent:
         if not m.text:
             continue
+        # Пропускаем внутренние системные маркеры
+        stripped = m.text.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            continue
         prefix = "👤" if m.sender == "user" else "🤖"
-        txt = m.text[:200]
+        # Однострочно, чтобы каптион оставался компактным
+        txt = " ".join(stripped.split())[:140]
         history_lines.append(f"{prefix} {txt}")
-    history_block = "\n".join(history_lines) if history_lines else "(пусто)"
+    # Оставляем только последние 6 чистых сообщений
+    history_lines = history_lines[-6:]
+    history_block = "\n".join(history_lines) if history_lines else "(нет переписки)"
 
     handle = f"@{user.username}" if user.username else (user.full_name or f"id={user.telegram_id}")
     caption = (
