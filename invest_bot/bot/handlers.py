@@ -120,7 +120,7 @@ def get_ai_service() -> AIService:
     return AIService()
 
 
-async def get_context(db: Database, user: User) -> dict:
+async def get_context(db: Database, user: User, bot=None) -> dict:
     async with db.get_session() as session:
         tariffs_result = await session.execute(
             select(Tariff).where(Tariff.is_active == True).order_by(Tariff.sort_order)
@@ -163,6 +163,14 @@ async def get_context(db: Database, user: User) -> dict:
         deposit_summary_parts.append(f"{int(d.amount)} сом — {status_text}")
     deposit_summary = "; ".join(deposit_summary_parts) if deposit_summary_parts else "нет вкладов"
 
+    ref_link = ""
+    if bot is not None:
+        try:
+            bot_info = await bot.get_me()
+            ref_link = f"https://t.me/{bot_info.username}?start=REF_{user.telegram_id}"
+        except Exception:
+            ref_link = ""
+
     return {
         "user_name": user.full_name or user.username or "друг",
         "ref_condition_met": user.ref_condition_met,
@@ -171,6 +179,7 @@ async def get_context(db: Database, user: User) -> dict:
         "director_contact": director.value if director else "@director",
         "has_deposits": deposit_count > 0,
         "deposit_summary": deposit_summary,
+        "ref_link": ref_link,
         "tariffs": [
             {
                 "name": t.name,
@@ -276,7 +285,7 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, config, b
         await message.answer("⛔ Доступ ограничен.", reply_markup=ReplyKeyboardRemove())
         return
 
-    context = await get_context(db, user)
+    context = await get_context(db, user, message.bot)
 
     if is_new:
         async with db.get_session() as session:
@@ -651,7 +660,7 @@ async def enter_amount(message: Message, state: FSMContext, db: Database, config
 async def _ai_step_reply(message: Message, db: Database, user: User, system_hint: str) -> str:
     """Генерирует живой ответ ИИ для шагов вклада."""
     ai = get_ai_service()
-    context = await get_context(db, user)
+    context = await get_context(db, user, message.bot)
     msgs = [{"role": "user", "content": f"[СИСТЕМНАЯ ПОДСКАЗКА ДЛЯ ТЕБЯ, НЕ ДЛЯ ПОЛЬЗОВАТЕЛЯ: {system_hint}]\n\nПользователь написал: {message.text}"}]
     typing_task = asyncio.create_task(_keep_typing(message.bot, message.chat.id, 12))
     try:
@@ -977,7 +986,7 @@ async def ai_chat(message: Message, state: FSMContext, db: Database, config):
         )
         recent_msgs = list(reversed(msgs_result.scalars().all()))
 
-    context = await get_context(db, user)
+    context = await get_context(db, user, message.bot)
 
     # Найти последнее сообщение бота для контекстной детекции
     last_bot_text = ""
