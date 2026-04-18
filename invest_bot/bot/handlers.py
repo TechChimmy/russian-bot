@@ -80,6 +80,10 @@ class ChatStates(StatesGroup):
     chatting = State()
 
 
+class AdminStates(StatesGroup):
+    entering_reject_reason = State()
+
+
 def detect_deposit_intent(user_text: str, last_bot_text: str = "") -> bool:
     """Определяет намерение сделать вклад.
     
@@ -234,7 +238,11 @@ async def notify_admins(bot, db: Database, text: str, parse_mode="HTML"):
 
 
 async def notify_admins_new_user(bot, db: Database, user: User, referrer: Optional[User]):
-    ref_text = f"👤 Пригласил: @{referrer.username}" if referrer else "📌 Пришёл напрямую"
+    if referrer:
+        ref_handle = f"@{referrer.username}" if referrer.username else (referrer.full_name or f"id={referrer.telegram_id}")
+        ref_text = f"👤 Пригласил: {ref_handle}"
+    else:
+        ref_text = "📌 Пришёл напрямую"
     text = (
         f"🆕 <b>Новый пользователь!</b>\n"
         f"👤 Имя: {user.full_name or 'не указано'}\n"
@@ -243,6 +251,12 @@ async def notify_admins_new_user(bot, db: Database, user: User, referrer: Option
         f"{ref_text}"
     )
     await notify_admins(bot, db, text)
+
+
+async def is_admin_tg(db: Database, telegram_id: int) -> bool:
+    async with db.get_session() as session:
+        r = await session.execute(select(Admin).where(Admin.telegram_id == telegram_id))
+        return r.scalars().first() is not None
 
 
 @router.message(CommandStart())
@@ -553,6 +567,10 @@ async def locked_tariff(callback: CallbackQuery, db: Database):
         )
         user = user_result.scalars().first()
 
+    if not user:
+        await callback.answer("сначала напиши /start", show_alert=True)
+        return
+
     if not user.ref_condition_met:
         await callback.answer(
             "🔒 нужно пригласить 5 друзей по реферальной ссылке",
@@ -564,18 +582,34 @@ async def locked_tariff(callback: CallbackQuery, db: Database):
 
 @router.message(DepositStates.entering_amount)
 async def enter_amount(message: Message, state: FSMContext, db: Database, config):
+    if not message.text:
+        await message.answer("введи сумму цифрами, например: 5000")
+        return
     try:
         amount = float(message.text.replace(" ", "").replace(",", "."))
     except ValueError:
         await message.answer("введи сумму цифрами, например: 5000")
         return
 
+    if amount <= 0:
+        await message.answer("сумма должна быть больше нуля 🙂")
+        return
+
     data = await state.get_data()
     tariff_id = data.get("tariff_id")
+    if not tariff_id:
+        await message.answer("сессия сброшена — напиши /deposit чтобы начать заново")
+        await state.clear()
+        return
 
     async with db.get_session() as session:
         tariff_result = await session.execute(select(Tariff).where(Tariff.id == tariff_id))
         tariff = tariff_result.scalars().first()
+
+    if not tariff:
+        await message.answer("тариф не найден, напиши /deposit чтобы выбрать заново")
+        await state.clear()
+        return
 
     if amount < tariff.min_amount:
         await message.answer(f"минимум {int(tariff.min_amount)} сом")
@@ -700,6 +734,12 @@ async def collect_payout_bank(message: Message, state: FSMContext):
 async def collect_payout_phone(message: Message, state: FSMContext, db: Database, config, bot=None):
     data = await state.get_data()
 
+    required_keys = ("tariff_id", "amount", "check_photo_id", "check_hash", "payout_amount", "payout_date", "investor_full_name", "payout_bank")
+    if not all(k in data for k in required_keys):
+        await message.answer("сессия сброшена (видимо бот перезагрузился). напиши /deposit чтобы начать заново 🙂")
+        await state.clear()
+        return
+
     async with db.get_session() as session:
         user_result = await session.execute(
             select(User).where(User.telegram_id == message.from_user.id)
@@ -776,6 +816,10 @@ async def collect_payout_phone(message: Message, state: FSMContext, db: Database
 
 @router.callback_query(F.data.startswith("approve_deposit:"))
 async def approve_deposit(callback: CallbackQuery, db: Database, config, bot=None):
+    if not await is_admin_tg(db, callback.from_user.id):
+        await callback.answer("⛔ только для админов", show_alert=True)
+        return
+
     deposit_id = int(callback.data.split(":")[1])
 
     async with db.get_session() as session:
@@ -784,7 +828,11 @@ async def approve_deposit(callback: CallbackQuery, db: Database, config, bot=Non
         )
         deposit = dep_result.scalars().first()
 
-        if not deposit or deposit.status != DepositStatus.PENDING:
+        if not deposit:
+            await callback.answer("заявка не найдена")
+            return
+
+        if deposit.status != DepositStatus.PENDING:
             await callback.answer("заявка уже обработана")
             return
 
@@ -799,10 +847,14 @@ async def approve_deposit(callback: CallbackQuery, db: Database, config, bot=Non
 
         await session.commit()
 
-    await callback.message.edit_caption(
-        callback.message.caption + "\n\n✅ ОДОБРЕНО",
-        parse_mode="HTML"
-    )
+    # Caption у TG max 1024 символа — добавляем коротко и обрезаем при необходимости
+    new_caption = (callback.message.caption or "") + "\n\n✅ ОДОБРЕНО"
+    if len(new_caption) > 1024:
+        new_caption = new_caption[:1020] + "..."
+    try:
+        await callback.message.edit_caption(new_caption, parse_mode="HTML")
+    except Exception as e:
+        logger.error(f"edit_caption failed: {e}")
 
     payout_date = deposit.payout_date or (datetime.utcnow() + timedelta(days=tariff.duration_days))
     receipt_text = (
@@ -812,24 +864,80 @@ async def approve_deposit(callback: CallbackQuery, db: Database, config, bot=Non
         f"— Сумма вложения: {int(deposit.amount)} сом\n"
         f"— Тариф: {tariff.name}\n"
         f"— Дата выплаты: {payout_date.strftime('%d.%m.%Y')}\n"
-        f"— Сумма к выплате: {int(deposit.payout_amount)} сом\n"
-        f"— Реквизиты: {deposit.payout_bank} / {deposit.payout_phone}\n"
+        f"— Сумма к выплате: {int(deposit.payout_amount or 0)} сом\n"
+        f"— Реквизиты: {deposit.payout_bank or '—'} / {deposit.payout_phone or '—'}\n"
         f"— Статус: Активен ✅\n\n"
         f"в указанную дату средства поступят на твои реквизиты 🙏"
     )
 
     if bot:
-        await bot.send_message(user.telegram_id, receipt_text, parse_mode="HTML")
+        try:
+            await bot.send_message(user.telegram_id, receipt_text, parse_mode="HTML")
+        except Exception as e:
+            logger.error(f"notify user failed: {e}")
 
     await callback.answer("✅ одобрено, пользователь уведомлён")
 
 
 @router.callback_query(F.data.startswith("reject_deposit:"))
-async def reject_deposit_prompt(callback: CallbackQuery, state: FSMContext):
+async def reject_deposit_prompt(callback: CallbackQuery, state: FSMContext, db: Database):
+    if not await is_admin_tg(db, callback.from_user.id):
+        await callback.answer("⛔ только для админов", show_alert=True)
+        return
     deposit_id = int(callback.data.split(":")[1])
     await state.update_data(rejecting_deposit_id=deposit_id)
-    await callback.message.reply(f"введи причину отклонения депозита #{deposit_id}:")
+    await state.set_state(AdminStates.entering_reject_reason)
+    await callback.message.reply(f"введи причину отклонения депозита #{deposit_id} (или /cancel):")
     await callback.answer()
+
+
+@router.message(AdminStates.entering_reject_reason)
+async def process_reject_reason(message: Message, state: FSMContext, db: Database, bot=None):
+    if not await is_admin_tg(db, message.from_user.id):
+        await state.clear()
+        return
+    data = await state.get_data()
+    deposit_id = data.get("rejecting_deposit_id")
+    reason = (message.text or "").strip()
+    await state.clear()
+
+    if not deposit_id:
+        await message.answer("сессия сброшена")
+        return
+
+    async with db.get_session() as session:
+        dep_result = await session.execute(select(Deposit).where(Deposit.id == deposit_id))
+        deposit = dep_result.scalars().first()
+        if not deposit:
+            await message.answer("заявка не найдена")
+            return
+        if deposit.status != DepositStatus.PENDING:
+            await message.answer("заявка уже обработана")
+            return
+        deposit.status = DepositStatus.REJECTED
+        deposit.admin_comment = reason
+        user_result = await session.execute(select(User).where(User.id == deposit.user_id))
+        user = user_result.scalars().first()
+        await session.commit()
+
+    if bot and user:
+        try:
+            txt = f"❌ <b>Чек не прошёл проверку</b>\n\nПричина: {reason or 'не указана'}\n\nЕсли есть вопросы — пиши, разберёмся 🙂"
+            await bot.send_message(user.telegram_id, txt, parse_mode="HTML")
+        except Exception as e:
+            logger.error(f"notify reject failed: {e}")
+
+    await message.answer(f"❌ депозит #{deposit_id} отклонён, пользователь уведомлён")
+
+
+@router.message(Command("cancel"))
+async def cmd_cancel(message: Message, state: FSMContext):
+    cur = await state.get_state()
+    await state.clear()
+    if cur:
+        await message.answer("отменено 🙂 напиши что нужно дальше")
+    else:
+        await message.answer("нечего отменять")
 
 
 @router.message(ChatStates.chatting)

@@ -27,7 +27,12 @@
             </div>
             {% if t.description %}<div style="color:#64748b; font-size:13px; margin-top:8px;">{{ t.description }}</div>{% endif %}
         </div>
-        <button class="btn btn-sm" style="background:#334155;" onclick="editTariff({{ t.id }}, '{{ t.name }}', '{{ t.description or '' }}', {{ t.duration_days }}, {{ t.profit_percent }}, {{ t.min_amount }}, {{ t.max_amount or 0 }}, {{ 1 if t.is_active else 0 }})">✏️ Редактировать</button>
+        <div style="display:flex; flex-direction:column; gap:6px;">
+            <button class="btn btn-sm" style="background:#334155;" onclick='editTariff({{ t.id }}, {{ t.name|tojson }}, {{ (t.description or "")|tojson }}, {{ t.duration_days }}, {{ t.profit_percent }}, {{ t.min_amount }}, {{ t.max_amount or 0 }}, {{ 1 if t.is_active else 0 }}, {{ 1 if t.is_one_time else 0 }}, {{ 1 if t.requires_refs else 0 }})'>✏️ Редактировать</button>
+            <form method="POST" action="{{ url_for('delete_tariff', tariff_id=t.id) }}" onsubmit="return confirm('Удалить тариф {{ t.name }}? Если по нему есть вклады — он будет отключён.');" style="margin:0;">
+                <button type="submit" class="btn btn-sm" style="background:#7f1d1d;">🗑 Удалить</button>
+            </form>
+        </div>
     </div>
 </div>
 {% endfor %}
@@ -63,6 +68,14 @@
                     <input type="checkbox" name="is_active" id="tariffActive" style="width:auto; margin:0;">
                     <label style="margin:0;">Активен</label>
                 </div>
+                <div class="form-group" style="display:flex; align-items:center; gap:8px;">
+                    <input type="checkbox" name="is_one_time" id="tariffOneTime" style="width:auto; margin:0;">
+                    <label style="margin:0;">Одноразовый (только новички)</label>
+                </div>
+                <div class="form-group" style="display:flex; align-items:center; gap:8px;">
+                    <input type="checkbox" name="requires_refs" id="tariffRefs" style="width:auto; margin:0;">
+                    <label style="margin:0;">Требует 5 рефералов</label>
+                </div>
             </div>
             <div class="form-group">
                 <label>Описание</label>
@@ -89,9 +102,11 @@ function showModal() {
     document.getElementById('tariffMin').value = '';
     document.getElementById('tariffMax').value = '';
     document.getElementById('tariffActive').checked = true;
+    document.getElementById('tariffOneTime').checked = false;
+    document.getElementById('tariffRefs').checked = false;
     document.getElementById('tariffModal').classList.add('open');
 }
-function editTariff(id, name, desc, days, profit, min, max, active) {
+function editTariff(id, name, desc, days, profit, min, max, active, oneTime, requiresRefs) {
     document.getElementById('modalTitle').textContent = 'Редактировать тариф';
     document.getElementById('tariffId').value = id;
     document.getElementById('tariffName').value = name;
@@ -101,6 +116,8 @@ function editTariff(id, name, desc, days, profit, min, max, active) {
     document.getElementById('tariffMin').value = min;
     document.getElementById('tariffMax').value = max || '';
     document.getElementById('tariffActive').checked = active == 1;
+    document.getElementById('tariffOneTime').checked = oneTime == 1;
+    document.getElementById('tariffRefs').checked = requiresRefs == 1;
     document.getElementById('tariffModal').classList.add('open');
 }
 window.onclick = e => { if(e.target.classList.contains('modal')) e.target.classList.remove('open'); }

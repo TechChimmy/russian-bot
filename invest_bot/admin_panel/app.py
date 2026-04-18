@@ -128,12 +128,12 @@ def save_bot_message_to_history(db, user_id: int, text: str):
     """Сохраняет сообщение бота в историю чата чтобы ИИ знал контекст."""
     try:
         db.execute(
-            "INSERT INTO chat_messages(user_id, role, content, created_at) VALUES(?,?,?,datetime('now'))",
+            "INSERT INTO chat_messages(user_id, sender, text, created_at) VALUES(?,?,?,datetime('now'))",
             (user_id, "bot", text)
         )
         db.commit()
-    except Exception:
-        pass
+    except Exception as e:
+        app.logger.error(f"save_bot_message_to_history failed: {e}")
 
 
 @app.route("/deposits")
@@ -297,20 +297,49 @@ def save_tariff():
     tid = request.form.get("id", "").strip()
     n = request.form["name"]
     d = request.form.get("description", "")
-    dd = int(request.form["duration_days"])
-    pp = float(request.form["profit_percent"])
-    mn = float(request.form["min_amount"])
+    try:
+        dd = int(request.form["duration_days"])
+        pp = float(request.form["profit_percent"])
+        mn = float(request.form["min_amount"])
+    except (ValueError, KeyError):
+        flash("Заполни числовые поля корректно", "error")
+        db.close()
+        return redirect(url_for("tariffs"))
+    if dd <= 0 or pp < 0 or mn <= 0:
+        flash("Длительность, %, мин. сумма должны быть > 0", "error")
+        db.close()
+        return redirect(url_for("tariffs"))
     mx_s = request.form.get("max_amount", "").strip()
     mx = float(mx_s) if mx_s else None
     ia = 1 if request.form.get("is_active") else 0
+    iot = 1 if request.form.get("is_one_time") else 0
+    rr = 1 if request.form.get("requires_refs") else 0
     if tid:
-        db.execute("UPDATE tariffs SET name=?,description=?,duration_days=?,profit_percent=?,min_amount=?,max_amount=?,is_active=? WHERE id=?", (n, d, dd, pp, mn, mx, ia, tid))
+        db.execute("UPDATE tariffs SET name=?,description=?,duration_days=?,profit_percent=?,min_amount=?,max_amount=?,is_active=?,is_one_time=?,requires_refs=? WHERE id=?", (n, d, dd, pp, mn, mx, ia, iot, rr, tid))
     else:
-        db.execute("INSERT INTO tariffs(name,description,duration_days,profit_percent,min_amount,max_amount,is_active,sort_order) VALUES(?,?,?,?,?,?,?,99)", (n, d, dd, pp, mn, mx, ia))
+        db.execute("INSERT INTO tariffs(name,description,duration_days,profit_percent,min_amount,max_amount,is_active,is_one_time,requires_refs,sort_order) VALUES(?,?,?,?,?,?,?,?,?,99)", (n, d, dd, pp, mn, mx, ia, iot, rr))
     db.commit()
     db.close()
     flash("Тариф сохранён", "success")
     return redirect(url_for("tariffs"))
+
+@app.route("/tariffs/delete/<int:tariff_id>", methods=["POST"])
+@full_admin_required
+def delete_tariff(tariff_id):
+    db = get_db()
+    used = db.execute("SELECT COUNT(*) FROM deposits WHERE tariff_id=?", (tariff_id,)).fetchone()[0]
+    if used:
+        db.execute("UPDATE tariffs SET is_active=0 WHERE id=?", (tariff_id,))
+        db.commit()
+        db.close()
+        flash("Тариф использовался во вкладах — отключён вместо удаления", "success")
+    else:
+        db.execute("DELETE FROM tariffs WHERE id=?", (tariff_id,))
+        db.commit()
+        db.close()
+        flash("Тариф удалён", "success")
+    return redirect(url_for("tariffs"))
+
 
 @app.route("/requisites")
 @full_admin_required
@@ -336,6 +365,17 @@ def save_requisite():
     db.close()
     flash("Реквизиты сохранены", "success")
     return redirect(url_for("requisites"))
+
+@app.route("/requisites/delete/<int:rid>", methods=["POST"])
+@full_admin_required
+def delete_requisite(rid):
+    db = get_db()
+    db.execute("DELETE FROM requisites WHERE id=?", (rid,))
+    db.commit()
+    db.close()
+    flash("Реквизиты удалены", "success")
+    return redirect(url_for("requisites"))
+
 
 @app.route("/faq")
 @full_admin_required
@@ -382,9 +422,13 @@ def broadcasts():
 @full_admin_required
 def send_broadcast():
     db = get_db()
-    sc = request.form.get("scheduled_at") or None
+    sc = request.form.get("scheduled_at", "").strip()
+    if sc:
+        sc_val = sc.replace("T", " ")
+    else:
+        sc_val = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     db.execute("INSERT INTO broadcasts(text,filter_type,filter_tariff_id,scheduled_at,created_at) VALUES(?,?,?,?,datetime('now'))",
-        (request.form["text"], request.form.get("filter_type", "all"), request.form.get("filter_tariff_id") or None, sc))
+        (request.form["text"], request.form.get("filter_type", "all"), request.form.get("filter_tariff_id") or None, sc_val))
     db.commit()
     db.close()
     flash("Рассылка создана", "success")

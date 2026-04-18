@@ -17,7 +17,12 @@
     <td style="font-family:monospace;">{{ r.account_number }}</td>
     <td>{{ r.holder_name }}</td>
     <td>{% if r.is_active %}<span class="badge badge-confirmed">✅ Активный</span>{% else %}<span class="badge" style="background:#1e293b; color:#64748b;">Неактивен</span>{% endif %}</td>
-    <td><button class="btn btn-sm" style="background:#334155;" onclick="editReq({{ r.id }}, '{{ r.bank_name }}', '{{ r.account_number }}', '{{ r.holder_name }}', {{ 1 if r.is_active else 0 }})">✏️</button></td>
+    <td style="white-space:nowrap;">
+        <button class="btn btn-sm" style="background:#334155;" onclick='editReq({{ r.id }}, {{ r.bank_name|tojson }}, {{ r.account_number|tojson }}, {{ r.holder_name|tojson }}, {{ 1 if r.is_active else 0 }})'>✏️</button>
+        <form method="POST" action="{{ url_for('delete_requisite', rid=r.id) }}" onsubmit="return confirm('Удалить реквизиты {{ r.bank_name }}?');" style="display:inline; margin-left:4px;">
+            <button type="submit" class="btn btn-sm" style="background:#7f1d1d;">🗑</button>
+        </form>
+    </td>
 </tr>
 {% endfor %}
 </tbody>

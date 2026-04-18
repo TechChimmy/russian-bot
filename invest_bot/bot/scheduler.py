@@ -57,10 +57,7 @@ class Scheduler:
         self.scheduler.shutdown()
 
     async def get_ai_service(self) -> AIService:
-        return AIService(
-            api_key=self.config.OPENAI_API_KEY,
-            model=self.config.AI_MODEL
-        )
+        return AIService()
 
     async def send_squeeze_messages(self):
         logger.info("Sending squeeze messages...")
@@ -254,9 +251,10 @@ class Scheduler:
         date_str = datetime.now(self.tz).strftime("%Y%m%d_%H%M%S")
         backup_path = os.path.join(backup_dir, f"backup_{date_str}.db")
 
+        db_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "invest_bot.db")
         try:
-            if os.path.exists("invest_bot.db"):
-                shutil.copy2("invest_bot.db", backup_path)
+            if os.path.exists(db_file):
+                shutil.copy2(db_file, backup_path)
                 logger.info(f"Backup created: {backup_path}")
 
                 backups = sorted(
