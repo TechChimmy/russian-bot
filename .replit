@@ -39,13 +39,13 @@ outputType = "console"
 name = "Admin Panel"
 author = "agent"
 
+[workflows.workflow.metadata]
+outputType = "webview"
+
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = "cd invest_bot && python run_admin.py"
-waitForPort = 8080
-
-[workflows.workflow.metadata]
-outputType = "webview"
+waitForPort = 5000
 
 [agent]
 stack = "PNPM_WORKSPACE"
@@ -54,6 +54,10 @@ expertMode = true
 [postMerge]
 path = "scripts/post-merge.sh"
 timeoutMs = 20000
+
+[[ports]]
+localPort = 5000
+externalPort = 5000
 
 [[ports]]
 localPort = 8080

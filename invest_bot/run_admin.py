@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from admin_panel.app import app
 
 if __name__ == "__main__":
-    port = int(os.getenv("ADMIN_PANEL_PORT", "8080"))
+    port = int(os.getenv("ADMIN_PANEL_PORT", "5000"))
     print(f"Панель администратора запущена: http://localhost:{port}")
     print(f"Войдите используя ваш Telegram ID и пароль из .env файла")
     app.run(
