@@ -99,6 +99,43 @@ def dashboard():
     db.close()
     return render_template("dashboard.html", stats=s)
 
+def send_tg_message(telegram_id: int, text: str):
+    """Отправляет сообщение пользователю через Telegram Bot API и сохраняет в историю."""
+    import json, threading
+    token = os.getenv("BOT_TOKEN", "")
+    if not token:
+        return
+
+    def _send():
+        try:
+            payload = json.dumps({"chat_id": telegram_id, "text": text, "parse_mode": "HTML"}).encode()
+            from urllib.request import Request
+            req = Request(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST"
+            )
+            with urlopen(req, timeout=10):
+                pass
+        except Exception as e:
+            app.logger.error(f"Telegram notify error: {e}")
+
+    threading.Thread(target=_send, daemon=True).start()
+
+
+def save_bot_message_to_history(db, user_id: int, text: str):
+    """Сохраняет сообщение бота в историю чата чтобы ИИ знал контекст."""
+    try:
+        db.execute(
+            "INSERT INTO chat_messages(user_id, role, content, created_at) VALUES(?,?,?,datetime('now'))",
+            (user_id, "bot", text)
+        )
+        db.commit()
+    except Exception:
+        pass
+
+
 @app.route("/deposits")
 @admin_required
 def deposits():
@@ -115,43 +152,82 @@ def deposits():
 def approve_deposit(deposit_id):
     ca = request.form.get("custom_amount", "").strip()
     db = get_db()
-    dep = db.execute("SELECT * FROM deposits WHERE id=?", (deposit_id,)).fetchone()
+    dep = db.execute("SELECT d.*, u.telegram_id FROM deposits d JOIN users u ON d.user_id=u.id WHERE d.id=?", (deposit_id,)).fetchone()
     if not dep:
         flash("Не найден", "error")
         return redirect(url_for("deposits"))
     tar = db.execute("SELECT * FROM tariffs WHERE id=?", (dep["tariff_id"],)).fetchone()
-    pd = (datetime.utcnow() + timedelta(days=tar["duration_days"])).isoformat()
+    payout_date = datetime.utcnow() + timedelta(days=tar["duration_days"])
+    pd_str = payout_date.isoformat()
     amt = float(ca) if ca else dep["amount"]
     pa = round(amt * (1 + tar["profit_percent"] / 100))
-    db.execute("UPDATE deposits SET status='confirmed',amount=?,payout_amount=?,confirmed_at=datetime('now'),payout_date=? WHERE id=?", (amt, pa, pd, deposit_id))
+    db.execute("UPDATE deposits SET status='confirmed',amount=?,payout_amount=?,confirmed_at=datetime('now'),payout_date=? WHERE id=?", (amt, pa, pd_str, deposit_id))
     db.execute("INSERT INTO admin_logs(admin_id,action,target_user_id,created_at) VALUES(?,?,?,datetime('now'))", (session["admin_id"], f"Одобрил #{deposit_id}", dep["user_id"]))
     db.commit()
+
+    notify_text = (
+        f"✅ <b>Твой вклад подтверждён!</b>\n\n"
+        f"💰 Сумма: <b>{int(amt)} сом</b>\n"
+        f"📈 Тариф: {tar['name']}\n"
+        f"💵 К выплате: <b>{int(pa)} сом</b>\n"
+        f"📅 Дата выплаты: {payout_date.strftime('%d.%m.%Y')}\n\n"
+        f"Жди выплаты в указанный срок 🙂"
+    )
+    user_tg = dep["telegram_id"]
+    save_bot_message_to_history(db, dep["user_id"], f"[вклад #{deposit_id} подтверждён, выплата {int(pa)} сом {payout_date.strftime('%d.%m.%Y')}]")
     db.close()
+    send_tg_message(user_tg, notify_text)
     flash(f"✅ Депозит #{deposit_id} одобрен", "success")
     return redirect(url_for("deposits"))
+
 
 @app.route("/deposits/reject/<int:deposit_id>", methods=["POST"])
 @admin_required
 def reject_deposit(deposit_id):
     comment = request.form.get("comment", "")
     db = get_db()
-    dep = db.execute("SELECT * FROM deposits WHERE id=?", (deposit_id,)).fetchone()
+    dep = db.execute("SELECT d.*, u.telegram_id FROM deposits d JOIN users u ON d.user_id=u.id WHERE d.id=?", (deposit_id,)).fetchone()
+    if not dep:
+        flash("Не найден", "error")
+        return redirect(url_for("deposits"))
     db.execute("UPDATE deposits SET status='rejected',admin_comment=? WHERE id=?", (comment, deposit_id))
-    db.execute("INSERT INTO admin_logs(admin_id,action,target_user_id,created_at) VALUES(?,?,?,datetime('now'))", (session["admin_id"], f"Отклонил #{deposit_id}: {comment}", dep["user_id"] if dep else None))
+    db.execute("INSERT INTO admin_logs(admin_id,action,target_user_id,created_at) VALUES(?,?,?,datetime('now'))", (session["admin_id"], f"Отклонил #{deposit_id}: {comment}", dep["user_id"]))
     db.commit()
+
+    notify_text = (
+        f"❌ <b>Чек не прошёл проверку</b>\n\n"
+        + (f"Причина: {comment}\n\n" if comment else "")
+        + f"Если есть вопросы — пиши, разберёмся 🙂"
+    )
+    user_tg = dep["telegram_id"]
+    save_bot_message_to_history(db, dep["user_id"], f"[вклад #{deposit_id} отклонён. Причина: {comment or 'не указана'}]")
     db.close()
+    send_tg_message(user_tg, notify_text)
     flash(f"❌ Депозит #{deposit_id} отклонён", "success")
     return redirect(url_for("deposits"))
+
 
 @app.route("/deposits/paid/<int:deposit_id>", methods=["POST"])
 @admin_required
 def mark_paid(deposit_id):
     db = get_db()
-    dep = db.execute("SELECT * FROM deposits WHERE id=?", (deposit_id,)).fetchone()
+    dep = db.execute("SELECT d.*, u.telegram_id FROM deposits d JOIN users u ON d.user_id=u.id WHERE d.id=?", (deposit_id,)).fetchone()
+    if not dep:
+        flash("Не найден", "error")
+        return redirect(url_for("deposits", status="confirmed"))
     db.execute("UPDATE deposits SET status='paid',paid_at=datetime('now') WHERE id=?", (deposit_id,))
-    db.execute("INSERT INTO admin_logs(admin_id,action,target_user_id,created_at) VALUES(?,?,?,datetime('now'))", (session["admin_id"], f"Выплата #{deposit_id}", dep["user_id"] if dep else None))
+    db.execute("INSERT INTO admin_logs(admin_id,action,target_user_id,created_at) VALUES(?,?,?,datetime('now'))", (session["admin_id"], f"Выплата #{deposit_id}", dep["user_id"]))
     db.commit()
+
+    notify_text = (
+        f"💸 <b>Выплата отправлена!</b>\n\n"
+        f"Сумма <b>{int(dep['payout_amount'] or dep['amount'])} сом</b> отправлена на {dep['payout_bank'] or ''} {dep['payout_phone'] or ''}.\n\n"
+        f"Спасибо что доверяешь нам 🙏 Если хочешь снова — пиши!"
+    )
+    user_tg = dep["telegram_id"]
+    save_bot_message_to_history(db, dep["user_id"], f"[выплата по вкладу #{deposit_id} отправлена — {int(dep['payout_amount'] or dep['amount'])} сом на {dep['payout_bank']} {dep['payout_phone']}]")
     db.close()
+    send_tg_message(user_tg, notify_text)
     flash(f"💸 Выплата отмечена", "success")
     return redirect(url_for("deposits", status="confirmed"))
 
