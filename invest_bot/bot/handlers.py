@@ -25,13 +25,34 @@ logger = logging.getLogger(__name__)
 router = Router()
 
 DEPOSIT_KEYWORDS = [
+    # Русские — прямые
     "хочу вложить", "хочу инвестировать", "хочу сделать вклад",
     "готов вложить", "готова вложить", "как вложить", "как сделать вклад",
     "начать вкладывать", "вложить деньги", "сделать вклад", "начать инвестировать",
     "хочу попробовать", "готов попробовать", "готова попробовать",
-    "давай оформим", "хочу начать", "как начать", "начать",
-    "давай попробуем", "оформим", "начнём", "начнем",
-    "вложу", "инвестирую", "попробую",
+    "давай оформим", "хочу начать", "давай попробуем", "оформим",
+    "начнём", "начнем", "вложу", "инвестирую", "попробую",
+    # Кыргызские — прямые
+    "салым салгым", "инвестициялагым", "салым жасагым", "кантип салуу керек",
+    "кантип баштоо", "салым салам", "инвестициялайм",
+    "кантип инвестиция", "салым жасайм",
+]
+
+# Слова подтверждения (да/согласен) — используются в контексте
+AFFIRMATIVE_KEYWORDS = [
+    # Русские
+    "да", "ладно", "давай", "ок", "окей", "хорошо", "согласен", "согласна",
+    "поехали", "конечно", "ага", "угу", "го", "ну да", "ну давай",
+    # Кыргызские
+    "ооба", "макул", "жарайт", "кеттик", "болот", "болду", "анда",
+    "туура", "ии", "ия", "аа", "ладно",
+]
+
+# Слова в ответе ИИ, которые означают что ИИ позвал к вкладу
+BOT_DEPOSIT_PHRASES = [
+    "оформим", "попробуем", "начнём", "начнем", "вложим", "тариф",
+    "показать тариф", "выбери тариф", "давай начнём", "давай оформим",
+    "оформляем", "кеттик", "баштайлыбы", "тандап", "тандайсың",
 ]
 
 
@@ -48,9 +69,25 @@ class ChatStates(StatesGroup):
     chatting = State()
 
 
-def detect_deposit_intent(text: str) -> bool:
-    text_lower = text.lower()
-    return any(kw in text_lower for kw in DEPOSIT_KEYWORDS)
+def detect_deposit_intent(user_text: str, last_bot_text: str = "") -> bool:
+    """Определяет намерение сделать вклад.
+    
+    Срабатывает если:
+    - Пользователь прямо говорит о вкладе (прямые ключевые слова)
+    - ИИ только что позвал к вкладу, а пользователь согласился
+    """
+    user_lower = user_text.lower().strip()
+    bot_lower = last_bot_text.lower()
+
+    # Прямое намерение вложить
+    if any(kw in user_lower for kw in DEPOSIT_KEYWORDS):
+        return True
+
+    # Контекстное: ИИ говорил о вкладе/тарифе + пользователь подтверждает
+    bot_invited = any(phrase in bot_lower for phrase in BOT_DEPOSIT_PHRASES)
+    user_affirms = any(kw in user_lower for kw in AFFIRMATIVE_KEYWORDS)
+
+    return bot_invited and user_affirms
 
 
 async def simulate_typing(bot: Bot, chat_id: int, text: str):
@@ -770,6 +807,13 @@ async def ai_chat(message: Message, state: FSMContext, db: Database, config):
 
     context = await get_context(db, user)
 
+    # Найти последнее сообщение бота для контекстной детекции
+    last_bot_text = ""
+    for msg in reversed(recent_msgs):
+        if msg.sender == "bot" and msg.text:
+            last_bot_text = msg.text
+            break
+
     ai_messages = []
     for msg in recent_msgs:
         role = "user" if msg.sender == "user" else "assistant"
@@ -781,7 +825,7 @@ async def ai_chat(message: Message, state: FSMContext, db: Database, config):
 
     ai = get_ai_service()
 
-    # Start typing simulation while waiting for AI
+    # Typing simulation while waiting for AI
     typing_task = asyncio.create_task(
         _keep_typing(message.bot, message.chat.id, duration=15)
     )
@@ -791,15 +835,15 @@ async def ai_chat(message: Message, state: FSMContext, db: Database, config):
     finally:
         typing_task.cancel()
 
-    # Extra realistic pause based on response length
+    # Realistic pause before sending
     extra_delay = min(max(len(response) / 50, 0.5), 3.0)
     await asyncio.sleep(extra_delay)
 
     await message.answer(response)
     await save_message(db, user, response, "bot")
 
-    # If deposit intent detected, show tariffs after AI response
-    if detect_deposit_intent(message.text.lower()):
+    # Detect deposit intent: прямое или контекстное (ИИ позвал + пользователь согласился)
+    if detect_deposit_intent(message.text, last_bot_text):
         await asyncio.sleep(1.0)
         await show_tariffs(message, state, db, user)
     else:
