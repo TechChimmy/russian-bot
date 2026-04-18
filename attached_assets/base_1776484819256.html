@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Инвест-бот Панель{% endblock %}</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; }
+        
+        .sidebar {
+            width: 240px; background: #1e293b; height: 100vh;
+            position: fixed; left: 0; top: 0; padding: 20px 0;
+            border-right: 1px solid #334155;
+            overflow-y: auto;
+        }
+        .sidebar .logo {
+            padding: 0 20px 20px; font-size: 18px; font-weight: 700;
+            color: #38bdf8; border-bottom: 1px solid #334155; margin-bottom: 10px;
+        }
+        .sidebar a {
+            display: flex; align-items: center; gap: 10px;
+            padding: 10px 20px; color: #94a3b8; text-decoration: none;
+            transition: all 0.2s; font-size: 14px;
+        }
+        .sidebar a:hover, .sidebar a.active { background: #334155; color: #e2e8f0; }
+        .sidebar a .icon { width: 20px; text-align: center; }
+        .sidebar .section-title { padding: 15px 20px 5px; font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 1px; }
+
+        .main { margin-left: 240px; padding: 30px; min-height: 100vh; }
+        
+        .page-title { font-size: 24px; font-weight: 700; color: #f1f5f9; margin-bottom: 24px; }
+        
+        .card {
+            background: #1e293b; border: 1px solid #334155;
+            border-radius: 12px; padding: 20px; margin-bottom: 20px;
+        }
+        .card-title { font-size: 16px; font-weight: 600; color: #cbd5e1; margin-bottom: 16px; }
+        
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; margin-bottom: 24px; }
+        .stat-card {
+            background: #1e293b; border: 1px solid #334155;
+            border-radius: 12px; padding: 20px;
+        }
+        .stat-card .label { font-size: 12px; color: #64748b; margin-bottom: 8px; }
+        .stat-card .value { font-size: 28px; font-weight: 700; color: #38bdf8; }
+        .stat-card .sub { font-size: 12px; color: #475569; margin-top: 4px; }
+        
+        table { width: 100%; border-collapse: collapse; }
+        th { padding: 10px 12px; text-align: left; font-size: 12px; color: #64748b; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 1px solid #334155; }
+        td { padding: 12px; border-bottom: 1px solid #1e293b; font-size: 14px; }
+        tr:hover td { background: #1e293b; }
+        
+        .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border-radius: 8px; border: none; cursor: pointer; font-size: 14px; font-weight: 500; text-decoration: none; transition: all 0.2s; }
+        .btn-primary { background: #2563eb; color: white; }
+        .btn-primary:hover { background: #1d4ed8; }
+        .btn-success { background: #16a34a; color: white; }
+        .btn-success:hover { background: #15803d; }
+        .btn-danger { background: #dc2626; color: white; }
+        .btn-danger:hover { background: #b91c1c; }
+        .btn-sm { padding: 5px 10px; font-size: 12px; }
+        
+        .badge { display: inline-block; padding: 3px 8px; border-radius: 20px; font-size: 11px; font-weight: 600; }
+        .badge-pending { background: #78350f; color: #fde68a; }
+        .badge-confirmed { background: #14532d; color: #86efac; }
+        .badge-rejected { background: #7f1d1d; color: #fca5a5; }
+        .badge-paid { background: #1e3a5f; color: #7dd3fc; }
+        
+        input, select, textarea {
+            background: #0f172a; border: 1px solid #334155; color: #e2e8f0;
+            border-radius: 8px; padding: 10px 12px; width: 100%; font-size: 14px;
+            margin-bottom: 12px;
+        }
+        input:focus, select:focus, textarea:focus { outline: none; border-color: #38bdf8; }
+        label { font-size: 13px; color: #94a3b8; margin-bottom: 4px; display: block; }
+        
+        .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+        .form-group { margin-bottom: 12px; }
+        
+        .alert { padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
+        .alert-success { background: #14532d; color: #86efac; border: 1px solid #16a34a; }
+        .alert-error { background: #7f1d1d; color: #fca5a5; border: 1px solid #dc2626; }
+        
+        .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.7); z-index: 100; align-items: center; justify-content: center; }
+        .modal.open { display: flex; }
+        .modal-content { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 24px; min-width: 400px; max-width: 600px; }
+        .modal-title { font-size: 18px; font-weight: 600; margin-bottom: 16px; }
+        
+        .tabs { display: flex; gap: 4px; margin-bottom: 20px; background: #0f172a; padding: 4px; border-radius: 10px; }
+        .tab { padding: 8px 16px; border-radius: 8px; cursor: pointer; font-size: 14px; color: #64748b; border: none; background: none; }
+        .tab.active { background: #1e293b; color: #e2e8f0; }
+        
+        img.check-photo { max-width: 100%; border-radius: 8px; cursor: pointer; }
+        
+        @media (max-width: 768px) {
+            .sidebar { display: none; }
+            .main { margin-left: 0; padding: 16px; }
+            .stats-grid { grid-template-columns: 1fr 1fr; }
+            .form-grid { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <div class="sidebar">
+        <div class="logo">💰 ИнвестБот</div>
+        
+        <div class="section-title">Основное</div>
+        <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.endpoint == 'dashboard' }}">
+            <span class="icon">📊</span> Главная
+        </a>
+        
+        <div class="section-title">Финансы</div>
+        <a href="{{ url_for('deposits', status='pending') }}" class="{{ 'active' if request.endpoint == 'deposits' }}">
+            <span class="icon">📋</span> Чеки / Выплаты
+        </a>
+        
+        <div class="section-title">Пользователи</div>
+        <a href="{{ url_for('users') }}" class="{{ 'active' if request.endpoint in ['users','user_detail'] }}">
+            <span class="icon">👥</span> Пользователи
+        </a>
+        <a href="{{ url_for('statistics') }}" class="{{ 'active' if request.endpoint == 'statistics' }}">
+            <span class="icon">📈</span> Статистика
+        </a>
+        
+        <div class="section-title">Управление</div>
+        <a href="{{ url_for('tariffs') }}" class="{{ 'active' if request.endpoint == 'tariffs' }}">
+            <span class="icon">💹</span> Тарифы
+        </a>
+        <a href="{{ url_for('requisites') }}" class="{{ 'active' if request.endpoint == 'requisites' }}">
+            <span class="icon">💳</span> Реквизиты
+        </a>
+        <a href="{{ url_for('broadcasts') }}" class="{{ 'active' if request.endpoint == 'broadcasts' }}">
+            <span class="icon">📢</span> Рассылки
+        </a>
+        <a href="{{ url_for('faq') }}" class="{{ 'active' if request.endpoint == 'faq' }}">
+            <span class="icon">❓</span> FAQ
+        </a>
+        
+        <div class="section-title">Система</div>
+        <a href="{{ url_for('admins') }}" class="{{ 'active' if request.endpoint == 'admins' }}">
+            <span class="icon">👤</span> Администраторы
+        </a>
+        <a href="{{ url_for('settings') }}" class="{{ 'active' if request.endpoint == 'settings' }}">
+            <span class="icon">⚙️</span> Настройки
+        </a>
+        <a href="{{ url_for('logout') }}">
+            <span class="icon">🚪</span> Выйти
+        </a>
+    </div>
+    
+    <div class="main">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+        <div class="alert alert-{{ 'success' if category == 'success' else 'error' }}">{{ message }}</div>
+        {% endfor %}
+        {% endwith %}
+        
+        {% block content %}{% endblock %}
+    </div>
+    
+    {% block scripts %}{% endblock %}
+</body>
+</html>

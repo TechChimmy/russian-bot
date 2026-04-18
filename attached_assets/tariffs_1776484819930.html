@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Тарифы{% endblock %}
+{% block content %}
+<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px;">
+    <h1 class="page-title" style="margin:0">💹 Тарифы</h1>
+    <button class="btn btn-primary" onclick="showModal()">+ Добавить тариф</button>
+</div>
+
+<div style="display: grid; gap: 16px;">
+{% for t in tariffs %}
+<div class="card">
+    <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px;">
+        <div>
+            <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 8px;">
+                <span style="font-size: 18px; font-weight: 700;">{{ t.name }}</span>
+                {% if t.is_active %}
+                <span class="badge badge-confirmed">Активен</span>
+                {% else %}
+                <span class="badge badge-rejected">Отключён</span>
+                {% endif %}
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(3, auto); gap: 16px; font-size: 14px;">
+                <div><span style="color:#64748b;">Срок:</span> {{ t.duration_days }} дн</div>
+                <div><span style="color:#64748b;">Доходность:</span> <b style="color:#4ade80;">+{{ t.profit_percent }}%</b></div>
+                <div><span style="color:#64748b;">Мин:</span> {{ "{:,.0f}".format(t.min_amount) }} сом</div>
+                {% if t.max_amount %}<div><span style="color:#64748b;">Макс:</span> {{ "{:,.0f}".format(t.max_amount) }} сом</div>{% endif %}
+            </div>
+            {% if t.description %}<div style="color:#64748b; font-size:13px; margin-top:8px;">{{ t.description }}</div>{% endif %}
+        </div>
+        <button class="btn btn-sm" style="background:#334155;" onclick="editTariff({{ t.id }}, '{{ t.name }}', '{{ t.description or '' }}', {{ t.duration_days }}, {{ t.profit_percent }}, {{ t.min_amount }}, {{ t.max_amount or 0 }}, {{ 1 if t.is_active else 0 }})">✏️ Редактировать</button>
+    </div>
+</div>
+{% endfor %}
+</div>
+
+<div class="modal" id="tariffModal">
+    <div class="modal-content" style="width:550px; max-width:100%;">
+        <div class="modal-title" id="modalTitle">Добавить тариф</div>
+        <form method="POST" action="{{ url_for('save_tariff') }}">
+            <input type="hidden" name="id" id="tariffId">
+            <div class="form-grid">
+                <div class="form-group">
+                    <label>Название</label>
+                    <input type="text" name="name" id="tariffName" required placeholder="10-дневный">
+                </div>
+                <div class="form-group">
+                    <label>Срок (дней)</label>
+                    <input type="number" name="duration_days" id="tariffDays" required min="1">
+                </div>
+                <div class="form-group">
+                    <label>Доходность (%)</label>
+                    <input type="number" name="profit_percent" id="tariffProfit" required step="0.1" min="0">
+                </div>
+                <div class="form-group">
+                    <label>Мин. сумма (сом)</label>
+                    <input type="number" name="min_amount" id="tariffMin" required min="0">
+                </div>
+                <div class="form-group">
+                    <label>Макс. сумма (пусто = без лимита)</label>
+                    <input type="number" name="max_amount" id="tariffMax" min="0" placeholder="Без лимита">
+                </div>
+                <div class="form-group" style="display:flex; align-items:center; gap:8px; padding-top:24px;">
+                    <input type="checkbox" name="is_active" id="tariffActive" style="width:auto; margin:0;">
+                    <label style="margin:0;">Активен</label>
+                </div>
+            </div>
+            <div class="form-group">
+                <label>Описание</label>
+                <textarea name="description" id="tariffDesc" rows="2" placeholder="Описание тарифа..."></textarea>
+            </div>
+            <div style="display: flex; gap: 8px;">
+                <button type="submit" class="btn btn-primary">💾 Сохранить</button>
+                <button type="button" class="btn" style="background:#334155;" onclick="document.getElementById('tariffModal').classList.remove('open')">Отмена</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function showModal() {
+    document.getElementById('modalTitle').textContent = 'Добавить тариф';
+    document.getElementById('tariffId').value = '';
+    document.getElementById('tariffName').value = '';
+    document.getElementById('tariffDesc').value = '';
+    document.getElementById('tariffDays').value = '';
+    document.getElementById('tariffProfit').value = '';
+    document.getElementById('tariffMin').value = '';
+    document.getElementById('tariffMax').value = '';
+    document.getElementById('tariffActive').checked = true;
+    document.getElementById('tariffModal').classList.add('open');
+}
+function editTariff(id, name, desc, days, profit, min, max, active) {
+    document.getElementById('modalTitle').textContent = 'Редактировать тариф';
+    document.getElementById('tariffId').value = id;
+    document.getElementById('tariffName').value = name;
+    document.getElementById('tariffDesc').value = desc;
+    document.getElementById('tariffDays').value = days;
+    document.getElementById('tariffProfit').value = profit;
+    document.getElementById('tariffMin').value = min;
+    document.getElementById('tariffMax').value = max || '';
+    document.getElementById('tariffActive').checked = active == 1;
+    document.getElementById('tariffModal').classList.add('open');
+}
+window.onclick = e => { if(e.target.classList.contains('modal')) e.target.classList.remove('open'); }
+</script>
+{% endblock %}

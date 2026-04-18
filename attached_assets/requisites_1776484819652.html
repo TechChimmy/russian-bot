@@ -1,0 +1,66 @@
+<!-- requisites.html -->
+{% extends "base.html" %}
+{% block title %}Реквизиты{% endblock %}
+{% block content %}
+<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px;">
+    <h1 class="page-title" style="margin:0">💳 Реквизиты</h1>
+    <button class="btn btn-primary" onclick="showAddModal()">+ Добавить</button>
+</div>
+
+<div class="card" style="padding:0; overflow:hidden;">
+<table>
+<thead><tr><th>Банк</th><th>Номер</th><th>Получатель</th><th>Статус</th><th></th></tr></thead>
+<tbody>
+{% for r in requisites %}
+<tr>
+    <td><b>{{ r.bank_name }}</b></td>
+    <td style="font-family:monospace;">{{ r.account_number }}</td>
+    <td>{{ r.holder_name }}</td>
+    <td>{% if r.is_active %}<span class="badge badge-confirmed">✅ Активный</span>{% else %}<span class="badge" style="background:#1e293b; color:#64748b;">Неактивен</span>{% endif %}</td>
+    <td><button class="btn btn-sm" style="background:#334155;" onclick="editReq({{ r.id }}, '{{ r.bank_name }}', '{{ r.account_number }}', '{{ r.holder_name }}', {{ 1 if r.is_active else 0 }})">✏️</button></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+
+<div class="modal" id="reqModal">
+<div class="modal-content">
+    <div class="modal-title" id="reqModalTitle">Добавить реквизит</div>
+    <form method="POST" action="{{ url_for('save_requisite') }}">
+        <input type="hidden" name="id" id="reqId">
+        <div class="form-group"><label>Банк</label><input type="text" name="bank_name" id="reqBank" required placeholder="Mbank"></div>
+        <div class="form-group"><label>Номер телефона / карты</label><input type="text" name="account_number" id="reqNum" required placeholder="+996700000000"></div>
+        <div class="form-group"><label>Имя получателя</label><input type="text" name="holder_name" id="reqHolder" required></div>
+        <div style="display:flex; align-items:center; gap:8px; margin-bottom:16px;">
+            <input type="checkbox" name="is_active" id="reqActive" style="width:auto; margin:0;">
+            <label style="margin:0;">Сделать активным (для приёма платежей)</label>
+        </div>
+        <div style="display:flex; gap:8px;">
+            <button type="submit" class="btn btn-primary">💾 Сохранить</button>
+            <button type="button" class="btn" style="background:#334155;" onclick="document.getElementById('reqModal').classList.remove('open')">Отмена</button>
+        </div>
+    </form>
+</div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+function showAddModal() {
+    document.getElementById('reqModalTitle').textContent = 'Добавить реквизит';
+    ['reqId','reqBank','reqNum','reqHolder'].forEach(id => document.getElementById(id).value = '');
+    document.getElementById('reqActive').checked = false;
+    document.getElementById('reqModal').classList.add('open');
+}
+function editReq(id, bank, num, holder, active) {
+    document.getElementById('reqModalTitle').textContent = 'Редактировать реквизит';
+    document.getElementById('reqId').value = id;
+    document.getElementById('reqBank').value = bank;
+    document.getElementById('reqNum').value = num;
+    document.getElementById('reqHolder').value = holder;
+    document.getElementById('reqActive').checked = active == 1;
+    document.getElementById('reqModal').classList.add('open');
+}
+window.onclick = e => { if(e.target.classList.contains('modal')) e.target.classList.remove('open'); }
+</script>
+{% endblock %}

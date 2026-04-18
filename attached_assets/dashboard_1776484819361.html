@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Главная — ИнвестБот{% endblock %}
+{% block content %}
+<h1 class="page-title">📊 Главная панель</h1>
+
+<div class="stats-grid">
+    <div class="stat-card">
+        <div class="label">Всего пользователей</div>
+        <div class="value">{{ stats.total_users }}</div>
+        <div class="sub">+{{ stats.new_today }} сегодня · +{{ stats.new_week }} за неделю</div>
+    </div>
+    <div class="stat-card">
+        <div class="label">Активных вкладов</div>
+        <div class="value">{{ stats.active_deposits }}</div>
+        <div class="sub">{{ "{:,.0f}".format(stats.active_amount) }} сом</div>
+    </div>
+    <div class="stat-card">
+        <div class="label">Всего вложено</div>
+        <div class="value">{{ "{:,.0f}".format(stats.total_invested) }}</div>
+        <div class="sub">сом</div>
+    </div>
+    <div class="stat-card">
+        <div class="label">Выплачено</div>
+        <div class="value">{{ "{:,.0f}".format(stats.total_paid) }}</div>
+        <div class="sub">сом</div>
+    </div>
+    <div class="stat-card">
+        <div class="label">К выплате</div>
+        <div class="value" style="color: #f59e0b">{{ "{:,.0f}".format(stats.pending_payout) }}</div>
+        <div class="sub">сом</div>
+    </div>
+    <div class="stat-card">
+        <div class="label">Ожидают проверки</div>
+        <div class="value" style="color: {% if stats.pending_checks > 0 %}#f59e0b{% else %}#38bdf8{% endif %}">
+            {{ stats.pending_checks }}
+        </div>
+        <div class="sub">
+            {% if stats.pending_checks > 0 %}
+            <a href="{{ url_for('deposits', status='pending') }}" style="color: #38bdf8">Перейти →</a>
+            {% else %}Нет новых{% endif %}
+        </div>
+    </div>
+</div>
+
+{% if stats.pending_checks > 0 %}
+<div class="card" style="border-color: #f59e0b;">
+    <div class="card-title" style="color: #f59e0b;">⚠️ Есть непроверенные чеки ({{ stats.pending_checks }})</div>
+    <a href="{{ url_for('deposits', status='pending') }}" class="btn btn-primary">Проверить чеки →</a>
+</div>
+{% endif %}
+{% endblock %}
