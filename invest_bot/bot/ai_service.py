@@ -1,16 +1,21 @@
 import httpx
 import json
 import logging
+import os
 from typing import List, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
+GEMINI_BASE_URL = os.getenv("AI_INTEGRATIONS_GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta")
+GEMINI_API_KEY = os.getenv("AI_INTEGRATIONS_GEMINI_API_KEY", "")
+GEMINI_MODEL = "gemini-2.5-flash"
+
 
 class AIService:
-    def __init__(self, api_key: str, model: str = "gpt-4o"):
-        self.api_key = api_key
-        self.model = model
-        self.base_url = "https://api.openai.com/v1/chat/completions"
+    def __init__(self, api_key: str = "", model: str = GEMINI_MODEL):
+        self.model = GEMINI_MODEL
+        self.base_url = GEMINI_BASE_URL
+        self.api_key = GEMINI_API_KEY
 
     def _get_system_prompt(self, context: dict) -> str:
         faq_text = ""
@@ -72,6 +77,16 @@ class AIService:
 
 Отвечай кратко, по делу, максимум 3-4 предложения. Если нужно больше — разбей на части."""
 
+    def _build_gemini_contents(self, messages: List[Dict]) -> List[Dict]:
+        contents = []
+        for msg in messages:
+            role = "model" if msg["role"] == "assistant" else "user"
+            contents.append({
+                "role": role,
+                "parts": [{"text": msg["content"]}]
+            })
+        return contents
+
     async def get_response(
         self,
         messages: List[Dict],
@@ -79,34 +94,32 @@ class AIService:
         max_tokens: int = 500
     ) -> str:
         system_prompt = self._get_system_prompt(context)
+        url = f"{self.base_url}/models/{self.model}:generateContent"
 
         payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                *messages
-            ],
-            "max_tokens": max_tokens,
-            "temperature": 0.8,
+            "system_instruction": {
+                "parts": [{"text": system_prompt}]
+            },
+            "contents": self._build_gemini_contents(messages),
+            "generationConfig": {
+                "maxOutputTokens": max_tokens,
+                "temperature": 0.8,
+            }
         }
 
         headers = {
-            "Authorization": f"Bearer {self.api_key}",
+            "x-goog-api-key": self.api_key,
             "Content-Type": "application/json",
         }
 
         try:
             async with httpx.AsyncClient(timeout=30) as client:
-                response = await client.post(
-                    self.base_url,
-                    json=payload,
-                    headers=headers
-                )
+                response = await client.post(url, json=payload, headers=headers)
                 response.raise_for_status()
                 data = response.json()
-                return data["choices"][0]["message"]["content"]
+                return data["candidates"][0]["content"]["parts"][0]["text"]
         except Exception as e:
-            logger.error(f"AI API error: {e}")
+            logger.error(f"Gemini API error: {e}")
             return "Извините, я сейчас немного занята. Попробуй написать чуть позже! 😊"
 
     async def generate_squeeze_message(self, context: dict) -> str:

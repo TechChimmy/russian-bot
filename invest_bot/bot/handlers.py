@@ -55,7 +55,7 @@ def get_main_keyboard():
 
 
 async def get_ai_service(config) -> AIService:
-    return AIService(api_key=config.OPENAI_API_KEY, model=config.AI_MODEL)
+    return AIService()
 
 
 async def get_context(db: Database, user: User) -> dict:
