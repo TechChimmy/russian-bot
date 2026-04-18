@@ -168,7 +168,7 @@ class AIService:
             })
         return contents
 
-    async def get_response(self, messages: List[Dict], context: dict, max_tokens: int = 400) -> str:
+    async def get_response(self, messages: List[Dict], context: dict, max_tokens: int = 1500) -> str:
         system_prompt = self._get_system_prompt(context)
         url = f"{self.base_url}/models/{self.model}:generateContent"
 
@@ -178,6 +178,7 @@ class AIService:
             "generationConfig": {
                 "maxOutputTokens": max_tokens,
                 "temperature": 0.9,
+                "thinkingConfig": {"thinkingBudget": 0},
             }
         }
 
@@ -191,7 +192,20 @@ class AIService:
                 response = await client.post(url, json=payload, headers=headers)
                 response.raise_for_status()
                 data = response.json()
-                return data["candidates"][0]["content"]["parts"][0]["text"]
+                candidates = data.get("candidates") or []
+                if not candidates:
+                    logger.error(f"Gemini empty candidates: {data}")
+                    return "секунду, мысль потеряла... напиши ещё раз 🙂"
+                cand = candidates[0]
+                finish_reason = cand.get("finishReason", "")
+                parts = (cand.get("content") or {}).get("parts") or []
+                text = "".join(p.get("text", "") for p in parts).strip()
+                if not text:
+                    logger.error(f"Gemini empty text. finishReason={finish_reason}, data={data}")
+                    return "секунду, что-то отвлеклась... напиши ещё раз пожалуйста 🙂"
+                if finish_reason == "MAX_TOKENS":
+                    logger.warning(f"Gemini MAX_TOKENS reached. text_len={len(text)}")
+                return text
         except Exception as e:
             logger.error(f"Gemini API error: {e}")
             return "секунду, что-то связь подвисла... напиши ещё раз 🙂"
