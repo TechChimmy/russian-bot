@@ -8,6 +8,7 @@ from urllib.error import URLError
 app = Flask(__name__)
 app.secret_key = os.getenv("ADMIN_PANEL_SECRET", "change_this_secret")
 app.jinja_env.globals['enumerate'] = enumerate
+app.jinja_env.filters['enumerate'] = enumerate
 
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "invest_bot.db")
 

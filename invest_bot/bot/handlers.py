@@ -19,6 +19,7 @@ from database.db import (
     Admin, Setting, Requisite, DepositStatus, UserStatus, AdminRole
 )
 from bot.ai_service import AIService
+from bot.i18n import t, detect_language
 
 logger = logging.getLogger(__name__)
 
@@ -515,15 +516,16 @@ async def show_tariffs(message: Message, state: FSMContext, db: Database, user: 
     used_tariff_ids = [d.tariff_id for d in user_deposits]
     keyboard = []
 
+    lang = user.language or "ru"
     for tariff in tariffs:
         if tariff.is_one_time and tariff.id in used_tariff_ids:
             keyboard.append([InlineKeyboardButton(
-                text=f"🔒 {tariff.name} (уже использован)",
+                text=t("tariff_used", lang, name=tariff.name),
                 callback_data=f"locked_tariff:{tariff.id}"
             )])
         elif tariff.requires_refs and not user.ref_condition_met:
             keyboard.append([InlineKeyboardButton(
-                text=f"🔒 {tariff.name} (нужно 5 рефералов)",
+                text=t("tariff_locked_refs", lang, name=tariff.name),
                 callback_data=f"locked_tariff:{tariff.id}"
             )])
         else:
@@ -534,13 +536,17 @@ async def show_tariffs(message: Message, state: FSMContext, db: Database, user: 
             )])
 
     if not keyboard:
-        await message.answer("тарифов пока нет, напиши нам — разберёмся")
+        msg = t("no_tariffs", lang)
+        await message.answer(msg)
+        await save_message(db, user, msg, "bot")
         return
 
+    title = t("tariffs_title", lang)
     await message.answer(
-        "вот тарифы, выбирай 👇",
+        title,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard)
     )
+    await save_message(db, user, title, "bot")
     await state.set_state(DepositStates.selecting_tariff)
 
 
@@ -551,19 +557,24 @@ async def select_tariff(callback: CallbackQuery, state: FSMContext, db: Database
     async with db.get_session() as session:
         tariff_result = await session.execute(select(Tariff).where(Tariff.id == tariff_id))
         tariff = tariff_result.scalars().first()
+        user_result = await session.execute(
+            select(User).where(User.telegram_id == callback.from_user.id)
+        )
+        user = user_result.scalars().first()
+
+    lang = (user.language if user else "ru") or "ru"
 
     if not tariff:
-        await callback.answer("тариф не найден")
+        await callback.answer(t("tariff_not_found", lang))
         return
 
     await state.update_data(tariff_id=tariff_id, tariff_name=tariff.name)
 
-    max_text = f" до {int(tariff.max_amount)} сом" if tariff.max_amount else ""
-    await callback.message.edit_text(
-        f"выбрал <b>{tariff.name}</b> 👍\n\n"
-        f"введи сумму (от {int(tariff.min_amount)}{max_text} сом):",
-        parse_mode="HTML"
-    )
+    max_text = f" - {int(tariff.max_amount)}" if tariff.max_amount else ""
+    text = t("tariff_chosen", lang, name=tariff.name, min_amount=int(tariff.min_amount), max_text=max_text)
+    await callback.message.edit_text(text, parse_mode="HTML")
+    if user:
+        await save_message(db, user, text, "bot")
     await state.set_state(DepositStates.entering_amount)
     await callback.answer()
 
@@ -577,37 +588,42 @@ async def locked_tariff(callback: CallbackQuery, db: Database):
         user = user_result.scalars().first()
 
     if not user:
-        await callback.answer("сначала напиши /start", show_alert=True)
+        await callback.answer(t("start_first", "ru"), show_alert=True)
         return
 
+    lang = user.language or "ru"
     if not user.ref_condition_met:
-        await callback.answer(
-            "🔒 нужно пригласить 5 друзей по реферальной ссылке",
-            show_alert=True
-        )
+        await callback.answer(t("locked_alert_refs", lang), show_alert=True)
     else:
-        await callback.answer("🔒 этот тариф недоступен", show_alert=True)
+        await callback.answer(t("locked_alert_other", lang), show_alert=True)
 
 
 @router.message(DepositStates.entering_amount)
 async def enter_amount(message: Message, state: FSMContext, db: Database, config):
+    async with db.get_session() as session:
+        user_result = await session.execute(
+            select(User).where(User.telegram_id == message.from_user.id)
+        )
+        user = user_result.scalars().first()
+    lang = (user.language if user else "ru") or "ru"
+
     if not message.text:
-        await message.answer("введи сумму цифрами, например: 5000")
+        await message.answer(t("amount_invalid", lang))
         return
     try:
         amount = float(message.text.replace(" ", "").replace(",", "."))
     except ValueError:
-        await message.answer("введи сумму цифрами, например: 5000")
+        await message.answer(t("amount_invalid", lang))
         return
 
     if amount <= 0:
-        await message.answer("сумма должна быть больше нуля 🙂")
+        await message.answer(t("amount_zero", lang))
         return
 
     data = await state.get_data()
     tariff_id = data.get("tariff_id")
     if not tariff_id:
-        await message.answer("сессия сброшена — напиши /deposit чтобы начать заново")
+        await message.answer(t("session_lost", lang))
         await state.clear()
         return
 
@@ -616,16 +632,16 @@ async def enter_amount(message: Message, state: FSMContext, db: Database, config
         tariff = tariff_result.scalars().first()
 
     if not tariff:
-        await message.answer("тариф не найден, напиши /deposit чтобы выбрать заново")
+        await message.answer(t("tariff_not_found", lang))
         await state.clear()
         return
 
     if amount < tariff.min_amount:
-        await message.answer(f"минимум {int(tariff.min_amount)} сом")
+        await message.answer(t("amount_min", lang, min_amount=int(tariff.min_amount)))
         return
 
     if tariff.max_amount and amount > tariff.max_amount:
-        await message.answer(f"максимум {int(tariff.max_amount)} сом")
+        await message.answer(t("amount_max", lang, max_amount=int(tariff.max_amount)))
         return
 
     await state.update_data(amount=amount)
@@ -637,7 +653,7 @@ async def enter_amount(message: Message, state: FSMContext, db: Database, config
         requisite = req_result.scalars().first()
 
     if not requisite:
-        await message.answer("реквизиты временно недоступны, напиши администратору")
+        await message.answer(t("no_requisites", lang))
         return
 
     payout_amount = amount * (1 + tariff.profit_percent / 100)
@@ -645,15 +661,18 @@ async def enter_amount(message: Message, state: FSMContext, db: Database, config
 
     await state.update_data(payout_amount=round(payout_amount), payout_date=payout_date)
 
-    await message.answer(
-        f"переведи <b>{int(amount)} сом</b> сюда:\n\n"
-        f"🏦 {requisite.bank_name}\n"
-        f"📱 {requisite.account_number}\n"
-        f"👤 {requisite.holder_name}\n\n"
-        f"через {tariff.duration_days} дн получишь: <b>{int(payout_amount)} сом</b>\n\n"
-        f"после перевода скинь сюда скриншот чека 📸",
-        parse_mode="HTML"
+    pay_text = t(
+        "payment_instructions", lang,
+        amount=int(amount),
+        bank=requisite.bank_name,
+        account=requisite.account_number,
+        holder=requisite.holder_name,
+        days=tariff.duration_days,
+        payout=int(payout_amount),
     )
+    await message.answer(pay_text, parse_mode="HTML")
+    if user:
+        await save_message(db, user, pay_text, "bot")
     await state.set_state(DepositStates.uploading_receipt)
 
 
@@ -1003,6 +1022,15 @@ async def ai_chat(message: Message, state: FSMContext, db: Database, config):
 
     ai_messages.append({"role": "user", "content": message.text})
     await save_message(db, user, message.text, "user")
+
+    detected_lang = detect_language(message.text or "")
+    if detected_lang and detected_lang != user.language:
+        async with db.get_session() as session:
+            await session.execute(
+                User.__table__.update().where(User.id == user.id).values(language=detected_lang)
+            )
+            await session.commit()
+        user.language = detected_lang
 
     ai = get_ai_service()
 
