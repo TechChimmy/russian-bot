@@ -1,15 +1,16 @@
+import asyncio
 import hashlib
 import logging
 from datetime import datetime, timedelta
 from typing import Optional
 
-from aiogram import Router, F, Dispatcher
+from aiogram import Router, F, Dispatcher, Bot
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,
-    ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove
+    ReplyKeyboardRemove
 )
 from sqlalchemy import select, and_, func
 
@@ -23,11 +24,15 @@ logger = logging.getLogger(__name__)
 
 router = Router()
 
-
-class RegistrationStates(StatesGroup):
-    collecting_name = State()
-    collecting_payment_bank = State()
-    collecting_payment_phone = State()
+DEPOSIT_KEYWORDS = [
+    "хочу вложить", "хочу инвестировать", "хочу сделать вклад",
+    "готов вложить", "готова вложить", "как вложить", "как сделать вклад",
+    "начать вкладывать", "вложить деньги", "сделать вклад", "начать инвестировать",
+    "хочу попробовать", "готов попробовать", "готова попробовать",
+    "давай оформим", "хочу начать", "как начать", "начать",
+    "давай попробуем", "оформим", "начнём", "начнем",
+    "вложу", "инвестирую", "попробую",
+]
 
 
 class DepositStates(StatesGroup):
@@ -43,18 +48,23 @@ class ChatStates(StatesGroup):
     chatting = State()
 
 
-def get_main_keyboard():
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text="💰 Сделать вклад"), KeyboardButton(text="📊 Мои вклады")],
-            [KeyboardButton(text="👥 Рефералы"), KeyboardButton(text="❓ Помощь")],
-            [KeyboardButton(text="👤 Профиль")],
-        ],
-        resize_keyboard=True
-    )
+def detect_deposit_intent(text: str) -> bool:
+    text_lower = text.lower()
+    return any(kw in text_lower for kw in DEPOSIT_KEYWORDS)
 
 
-async def get_ai_service(config) -> AIService:
+async def simulate_typing(bot: Bot, chat_id: int, text: str):
+    """Имитирует реалистичное время набора сообщения."""
+    delay = min(max(len(text) / 35, 1.2), 8.0)
+    elapsed = 0.0
+    while elapsed < delay:
+        await bot.send_chat_action(chat_id, "typing")
+        chunk = min(4.5, delay - elapsed)
+        await asyncio.sleep(chunk)
+        elapsed += chunk
+
+
+def get_ai_service() -> AIService:
     return AIService()
 
 
@@ -83,12 +93,21 @@ async def get_context(db: Database, user: User) -> dict:
         )
         refs_count = refs_count_result.scalar() or 0
 
+        deposits_result = await session.execute(
+            select(func.count(Deposit.id)).where(
+                and_(Deposit.user_id == user.id,
+                     Deposit.status.in_([DepositStatus.CONFIRMED, DepositStatus.PAID]))
+            )
+        )
+        deposit_count = deposits_result.scalar() or 0
+
     return {
         "user_name": user.full_name or user.username or "друг",
         "ref_condition_met": user.ref_condition_met,
         "user_refs_count": refs_count,
         "refs_required": int(refs_setting.value) if refs_setting else 5,
         "director_contact": director.value if director else "@director",
+        "has_deposits": deposit_count > 0,
         "tariffs": [
             {
                 "name": t.name,
@@ -110,7 +129,9 @@ async def save_message(db: Database, user: User, text: str, sender: str):
         await session.commit()
 
 
-async def get_or_create_user(db: Database, message: Message, referrer_telegram_id: Optional[int] = None) -> tuple:
+async def get_or_create_user(
+    db: Database, message: Message, referrer_telegram_id: Optional[int] = None
+) -> tuple:
     async with db.get_session() as session:
         result = await session.execute(
             select(User).where(User.telegram_id == message.from_user.id)
@@ -179,10 +200,9 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, config, b
     user, is_new = await get_or_create_user(db, message, referrer_id)
 
     if user.status == UserStatus.BLOCKED:
-        await message.answer("⛔ Доступ ограничен.")
+        await message.answer("⛔ Доступ ограничен.", reply_markup=ReplyKeyboardRemove())
         return
 
-    ai = await get_ai_service(config)
     context = await get_context(db, user)
 
     if is_new:
@@ -198,10 +218,10 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, config, b
                 )
                 refs_count = refs_result.scalar() or 0
 
-                refs_setting = await session.execute(
+                refs_setting_r = await session.execute(
                     select(Setting).where(Setting.key == "refs_required")
                 )
-                refs_req = refs_setting.scalars().first()
+                refs_req = refs_setting_r.scalars().first()
                 required = int(refs_req.value) if refs_req else 5
 
                 if refs_count >= required and not referrer.ref_condition_met:
@@ -210,8 +230,7 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, config, b
                     if bot:
                         await bot.send_message(
                             referrer.telegram_id,
-                            f"🎉 Поздравляю! Ты выполнил реферальное условие — привлёк {required} друзей!\n"
-                            f"Теперь тебе доступны все тарифы. Давай сделаем новый вклад? 💰"
+                            f"слушай, {referrer.full_name or 'друг'}, ты выполнил условие — {required} человек пришло! 🎉 теперь все тарифы открыты, давай вложимся нормально"
                         )
                 else:
                     remaining = required - refs_count
@@ -219,11 +238,14 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, config, b
                         user_name = message.from_user.first_name or "Кто-то"
                         await bot.send_message(
                             referrer.telegram_id,
-                            f"👋 {user_name} пришёл по твоей ссылке! Осталось ещё {remaining}."
+                            f"👋 {user_name} пришёл по твоей ссылке! осталось {remaining}"
                         )
 
         if bot:
             await notify_admins_new_user(bot, db, user, referrer if user.referrer_id else None)
+
+    ai = get_ai_service()
+    await simulate_typing(message.bot, message.chat.id, "приветствие")
 
     welcome = await ai.get_welcome_message(
         user.full_name or user.username or "друг",
@@ -231,16 +253,15 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, config, b
         context
     )
 
-    await message.answer(welcome, reply_markup=get_main_keyboard())
+    await simulate_typing(message.bot, message.chat.id, welcome)
+    await message.answer(welcome, reply_markup=ReplyKeyboardRemove())
     await save_message(db, user, "/start", "user")
     await save_message(db, user, welcome, "bot")
-
-    if is_new:
-        await state.set_state(ChatStates.chatting)
+    await state.set_state(ChatStates.chatting)
 
 
-@router.message(F.text == "💰 Сделать вклад")
-async def btn_deposit(message: Message, state: FSMContext, db: Database, config):
+@router.message(Command("deposit"))
+async def cmd_deposit(message: Message, state: FSMContext, db: Database):
     async with db.get_session() as session:
         result = await session.execute(
             select(User).where(User.telegram_id == message.from_user.id)
@@ -254,6 +275,144 @@ async def btn_deposit(message: Message, state: FSMContext, db: Database, config)
     await show_tariffs(message, state, db, user)
 
 
+@router.message(Command("referral"))
+async def cmd_referral(message: Message, db: Database):
+    await show_referral_info(message, db)
+
+
+@router.message(Command("profile"))
+async def cmd_profile(message: Message, db: Database):
+    await show_profile(message, db)
+
+
+@router.message(Command("deposits"))
+async def cmd_deposits(message: Message, db: Database):
+    await show_my_deposits(message, db)
+
+
+async def show_referral_info(message: Message, db: Database):
+    async with db.get_session() as session:
+        user_result = await session.execute(
+            select(User).where(User.telegram_id == message.from_user.id)
+        )
+        user = user_result.scalars().first()
+
+        if not user:
+            await message.answer("сначала напиши /start")
+            return
+
+        refs_result = await session.execute(
+            select(User).where(User.referrer_id == user.id)
+        )
+        refs = refs_result.scalars().all()
+
+        req_result = await session.execute(
+            select(Setting).where(Setting.key == "refs_required")
+        )
+        req_setting = req_result.scalars().first()
+        required = int(req_setting.value) if req_setting else 5
+
+    bot_info = await message.bot.get_me()
+    ref_link = f"https://t.me/{bot_info.username}?start=REF_{message.from_user.id}"
+    refs_count = len(refs)
+
+    if user.ref_condition_met:
+        status_text = "✅ условие выполнено, все тарифы открыты"
+    else:
+        status_text = f"ещё нужно {required - refs_count} человек"
+
+    text = (
+        f"твоя реферальная ссылка:\n<code>{ref_link}</code>\n\n"
+        f"приглашено: {refs_count} из {required}\n"
+        f"{status_text}"
+    )
+
+    if refs:
+        text += "\n\nкто пришёл:\n"
+        for ref in refs[:10]:
+            name = ref.full_name or ref.username or "аноним"
+            text += f"• {name}\n"
+
+    await message.answer(text, parse_mode="HTML")
+
+
+async def show_profile(message: Message, db: Database):
+    async with db.get_session() as session:
+        user_result = await session.execute(
+            select(User).where(User.telegram_id == message.from_user.id)
+        )
+        user = user_result.scalars().first()
+
+        if not user:
+            await message.answer("сначала напиши /start")
+            return
+
+        deps_result = await session.execute(
+            select(func.count(Deposit.id)).where(
+                and_(
+                    Deposit.user_id == user.id,
+                    Deposit.status == DepositStatus.CONFIRMED
+                )
+            )
+        )
+        active_count = deps_result.scalar() or 0
+
+    text = (
+        f"имя: {user.full_name or 'не указано'}\n"
+        f"username: @{user.username or 'нет'}\n"
+        f"с нами с: {user.registered_at.strftime('%d.%m.%Y')}\n"
+        f"активных вкладов: {active_count}\n"
+        f"реф. условие: {'✅ выполнено' if user.ref_condition_met else '❌ не выполнено'}"
+    )
+
+    await message.answer(text)
+
+
+async def show_my_deposits(message: Message, db: Database):
+    async with db.get_session() as session:
+        user_result = await session.execute(
+            select(User).where(User.telegram_id == message.from_user.id)
+        )
+        user = user_result.scalars().first()
+
+        if not user:
+            await message.answer("сначала напиши /start")
+            return
+
+        deps_result = await session.execute(
+            select(Deposit, Tariff)
+            .join(Tariff, Deposit.tariff_id == Tariff.id)
+            .where(Deposit.user_id == user.id)
+            .order_by(Deposit.created_at.desc())
+            .limit(10)
+        )
+        deposits = deps_result.all()
+
+    if not deposits:
+        await message.answer("вкладов пока нет — хочешь начать?")
+        return
+
+    status_emoji = {
+        DepositStatus.PENDING: "⏳",
+        DepositStatus.CONFIRMED: "✅",
+        DepositStatus.REJECTED: "❌",
+        DepositStatus.PAID: "💸",
+    }
+
+    text = "твои вклады:\n\n"
+    for dep, tariff in deposits:
+        emoji = status_emoji.get(dep.status, "❓")
+        text += f"{emoji} {tariff.name} — {int(dep.amount)} сом\n"
+        text += f"   дата: {dep.created_at.strftime('%d.%m.%Y')}\n"
+        if dep.status == DepositStatus.CONFIRMED and dep.payout_date:
+            text += f"   выплата: {dep.payout_date.strftime('%d.%m.%Y')} ({int(dep.payout_amount)} сом)\n"
+        if dep.status == DepositStatus.REJECTED and dep.admin_comment:
+            text += f"   причина: {dep.admin_comment}\n"
+        text += "\n"
+
+    await message.answer(text)
+
+
 async def show_tariffs(message: Message, state: FSMContext, db: Database, user: User):
     async with db.get_session() as session:
         tariffs_result = await session.execute(
@@ -261,7 +420,7 @@ async def show_tariffs(message: Message, state: FSMContext, db: Database, user: 
         )
         tariffs = tariffs_result.scalars().all()
 
-        used_one_time_result = await session.execute(
+        used_result = await session.execute(
             select(Deposit).where(
                 and_(
                     Deposit.user_id == user.id,
@@ -269,55 +428,37 @@ async def show_tariffs(message: Message, state: FSMContext, db: Database, user: 
                 )
             )
         )
-        user_deposits = used_one_time_result.scalars().all()
+        user_deposits = used_result.scalars().all()
 
     used_tariff_ids = [d.tariff_id for d in user_deposits]
-
     keyboard = []
-    available_tariffs = []
 
     for tariff in tariffs:
-        can_use = True
-
         if tariff.is_one_time and tariff.id in used_tariff_ids:
-            can_use = False
-            reason = "уже использован"
+            keyboard.append([InlineKeyboardButton(
+                text=f"🔒 {tariff.name} (уже использован)",
+                callback_data=f"locked_tariff:{tariff.id}"
+            )])
         elif tariff.requires_refs and not user.ref_condition_met:
-            can_use = False
-            reason = "нужно 5 рефералов"
+            keyboard.append([InlineKeyboardButton(
+                text=f"🔒 {tariff.name} (нужно 5 рефералов)",
+                callback_data=f"locked_tariff:{tariff.id}"
+            )])
         else:
-            reason = ""
-
-        if can_use:
-            available_tariffs.append(tariff)
-            keyboard.append([
-                InlineKeyboardButton(
-                    text=f"📈 {tariff.name} | +{tariff.profit_percent}% | от {int(tariff.min_amount)} сом",
-                    callback_data=f"select_tariff:{tariff.id}"
-                )
-            ])
-        else:
-            keyboard.append([
-                InlineKeyboardButton(
-                    text=f"🔒 {tariff.name} ({reason})",
-                    callback_data=f"locked_tariff:{tariff.id}"
-                )
-            ])
+            payout_example = int(tariff.min_amount * (1 + tariff.profit_percent / 100))
+            keyboard.append([InlineKeyboardButton(
+                text=f"📈 {tariff.name} | +{tariff.profit_percent}% | {int(tariff.min_amount)} → {payout_example} сом",
+                callback_data=f"select_tariff:{tariff.id}"
+            )])
 
     if not keyboard:
-        await message.answer("На данный момент нет доступных тарифов. Свяжитесь с поддержкой.")
+        await message.answer("тарифов пока нет, напиши нам — разберёмся")
         return
 
-    text = "📊 <b>Выберите тариф для вклада:</b>\n\n"
-    for t in tariffs:
-        payout = t.min_amount * (1 + t.profit_percent / 100)
-        text += f"<b>{t.name}</b> — {t.duration_days} дн, +{t.profit_percent}%\n"
-        text += f"   от {int(t.min_amount)} → {int(payout)} сом\n"
-        if t.description:
-            text += f"   <i>{t.description}</i>\n"
-        text += "\n"
-
-    await message.answer(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard))
+    await message.answer(
+        "вот тарифы, выбирай 👇",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard)
+    )
     await state.set_state(DepositStates.selecting_tariff)
 
 
@@ -329,21 +470,16 @@ async def select_tariff(callback: CallbackQuery, state: FSMContext, db: Database
         tariff_result = await session.execute(select(Tariff).where(Tariff.id == tariff_id))
         tariff = tariff_result.scalars().first()
 
-        user_result = await session.execute(
-            select(User).where(User.telegram_id == callback.from_user.id)
-        )
-        user = user_result.scalars().first()
-
     if not tariff:
-        await callback.answer("Тариф не найден")
+        await callback.answer("тариф не найден")
         return
 
     await state.update_data(tariff_id=tariff_id, tariff_name=tariff.name)
 
     max_text = f" до {int(tariff.max_amount)} сом" if tariff.max_amount else ""
     await callback.message.edit_text(
-        f"✅ Вы выбрали: <b>{tariff.name}</b>\n\n"
-        f"💰 Введите сумму вклада (от {int(tariff.min_amount)}{max_text}):",
+        f"выбрал <b>{tariff.name}</b> 👍\n\n"
+        f"введи сумму (от {int(tariff.min_amount)}{max_text} сом):",
         parse_mode="HTML"
     )
     await state.set_state(DepositStates.entering_amount)
@@ -360,11 +496,11 @@ async def locked_tariff(callback: CallbackQuery, db: Database):
 
     if not user.ref_condition_met:
         await callback.answer(
-            "🔒 Для разблокировки нужно пригласить 5 друзей по реферальной ссылке!",
+            "🔒 нужно пригласить 5 друзей по реферальной ссылке",
             show_alert=True
         )
     else:
-        await callback.answer("🔒 Этот тариф недоступен", show_alert=True)
+        await callback.answer("🔒 этот тариф недоступен", show_alert=True)
 
 
 @router.message(DepositStates.entering_amount)
@@ -372,7 +508,7 @@ async def enter_amount(message: Message, state: FSMContext, db: Database, config
     try:
         amount = float(message.text.replace(" ", "").replace(",", "."))
     except ValueError:
-        await message.answer("❌ Введите корректную сумму (только цифры):")
+        await message.answer("введи сумму цифрами, например: 5000")
         return
 
     data = await state.get_data()
@@ -383,11 +519,11 @@ async def enter_amount(message: Message, state: FSMContext, db: Database, config
         tariff = tariff_result.scalars().first()
 
     if amount < tariff.min_amount:
-        await message.answer(f"❌ Минимальная сумма: {int(tariff.min_amount)} сом")
+        await message.answer(f"минимум {int(tariff.min_amount)} сом")
         return
 
     if tariff.max_amount and amount > tariff.max_amount:
-        await message.answer(f"❌ Максимальная сумма: {int(tariff.max_amount)} сом")
+        await message.answer(f"максимум {int(tariff.max_amount)} сом")
         return
 
     await state.update_data(amount=amount)
@@ -399,10 +535,7 @@ async def enter_amount(message: Message, state: FSMContext, db: Database, config
         requisite = req_result.scalars().first()
 
     if not requisite:
-        await message.answer(
-            "⚠️ Реквизиты для пополнения временно недоступны. "
-            "Обратитесь к администратору."
-        )
+        await message.answer("реквизиты временно недоступны, напиши администратору")
         return
 
     payout_amount = amount * (1 + tariff.profit_percent / 100)
@@ -411,13 +544,12 @@ async def enter_amount(message: Message, state: FSMContext, db: Database, config
     await state.update_data(payout_amount=round(payout_amount), payout_date=payout_date)
 
     await message.answer(
-        f"💳 <b>Реквизиты для перевода:</b>\n\n"
-        f"🏦 Банк: <b>{requisite.bank_name}</b>\n"
-        f"📱 Номер: <b>{requisite.account_number}</b>\n"
-        f"👤 Получатель: <b>{requisite.holder_name}</b>\n\n"
-        f"💰 Сумма перевода: <b>{int(amount)} сом</b>\n"
-        f"📈 К выплате через {tariff.duration_days} дн: <b>{int(payout_amount)} сом</b>\n\n"
-        f"📸 После перевода отправьте <b>скриншот чека</b> сюда:",
+        f"переведи <b>{int(amount)} сом</b> сюда:\n\n"
+        f"🏦 {requisite.bank_name}\n"
+        f"📱 {requisite.account_number}\n"
+        f"👤 {requisite.holder_name}\n\n"
+        f"через {tariff.duration_days} дн получишь: <b>{int(payout_amount)} сом</b>\n\n"
+        f"после перевода скинь сюда скриншот чека 📸",
         parse_mode="HTML"
     )
     await state.set_state(DepositStates.uploading_receipt)
@@ -427,7 +559,6 @@ async def enter_amount(message: Message, state: FSMContext, db: Database, config
 async def upload_receipt(message: Message, state: FSMContext, db: Database, config, bot=None):
     photo = message.photo[-1]
     file_id = photo.file_id
-
     check_hash = hashlib.md5(photo.file_unique_id.encode()).hexdigest()
 
     async with db.get_session() as session:
@@ -437,47 +568,34 @@ async def upload_receipt(message: Message, state: FSMContext, db: Database, conf
         duplicate = dup_result.scalars().first()
 
     if duplicate:
-        await message.answer(
-            "❌ Этот чек уже был использован. Пожалуйста, отправьте другой чек."
-        )
+        await message.answer("этот чек уже был загружен, отправь другой")
         return
 
     await state.update_data(check_photo_id=file_id, check_hash=check_hash)
-
-    await message.answer(
-        "✅ Чек получен! Теперь мне нужны ваши данные для базы.\n\n"
-        "👤 Введите ваше <b>ФИО полностью</b> (Фамилия Имя Отчество):",
-        parse_mode="HTML"
-    )
+    await message.answer("чек получила ✅\n\nнапиши своё полное ФИО (для базы):")
     await state.set_state(DepositStates.collecting_investor_name)
 
 
 @router.message(DepositStates.uploading_receipt)
 async def wrong_receipt_format(message: Message):
-    await message.answer("❌ Пожалуйста, отправьте <b>фотографию</b> чека (скриншот).", parse_mode="HTML")
+    await message.answer("отправь фотографию чека (скриншот)")
 
 
 @router.message(DepositStates.collecting_investor_name)
 async def collect_investor_name(message: Message, state: FSMContext):
     if len(message.text.strip()) < 5:
-        await message.answer("❌ Введите полное ФИО (минимум 5 символов):")
+        await message.answer("напиши полное ФИО")
         return
 
     await state.update_data(investor_full_name=message.text.strip())
-    await message.answer(
-        "🏦 Введите <b>название банка</b> для выплаты (например: Mbank, ЭЛКАРТ, ОсОО Банк):",
-        parse_mode="HTML"
-    )
+    await message.answer("какой банк для выплаты? (например: Mbank, ЭЛКАРТ):")
     await state.set_state(DepositStates.collecting_payout_bank)
 
 
 @router.message(DepositStates.collecting_payout_bank)
 async def collect_payout_bank(message: Message, state: FSMContext):
     await state.update_data(payout_bank=message.text.strip())
-    await message.answer(
-        "📱 Введите <b>номер телефона или карты</b> для выплаты:",
-        parse_mode="HTML"
-    )
+    await message.answer("и номер телефона или карты для выплаты:")
     await state.set_state(DepositStates.collecting_payout_phone)
 
 
@@ -514,12 +632,9 @@ async def collect_payout_phone(message: Message, state: FSMContext, db: Database
         await session.refresh(deposit)
 
     await message.answer(
-        "⏳ <b>Заявка на вклад принята!</b>\n\n"
-        "Ваш чек отправлен на проверку администратору. "
-        "После подтверждения вы получите уведомление. "
-        "Обычно это занимает до 30 минут. 🕐",
-        parse_mode="HTML",
-        reply_markup=get_main_keyboard()
+        "всё, заявка отправлена ⏳\n\n"
+        "администратор проверит чек, обычно это до 30 минут. "
+        "как подтвердят — сразу напишу тебе 🙂"
     )
 
     if bot:
@@ -554,8 +669,8 @@ async def collect_payout_phone(message: Message, state: FSMContext, db: Database
             except Exception as e:
                 logger.error(f"Failed to notify admin {admin.telegram_id}: {e}")
 
-    await state.clear()
-    await save_message(db, user, f"Заявка на вклад {data['amount']} сом ({tariff.name})", "user")
+    await state.set_state(ChatStates.chatting)
+    await save_message(db, user, f"заявка на вклад {data['amount']} сом ({tariff.name})", "user")
 
 
 @router.callback_query(F.data.startswith("approve_deposit:"))
@@ -569,7 +684,7 @@ async def approve_deposit(callback: CallbackQuery, db: Database, config, bot=Non
         deposit = dep_result.scalars().first()
 
         if not deposit or deposit.status != DepositStatus.PENDING:
-            await callback.answer("Заявка уже обработана")
+            await callback.answer("заявка уже обработана")
             return
 
         deposit.status = DepositStatus.CONFIRMED
@@ -584,7 +699,7 @@ async def approve_deposit(callback: CallbackQuery, db: Database, config, bot=Non
         await session.commit()
 
     await callback.message.edit_caption(
-        callback.message.caption + "\n\n✅ <b>ОДОБРЕНО</b>",
+        callback.message.caption + "\n\n✅ ОДОБРЕНО",
         parse_mode="HTML"
     )
 
@@ -597,181 +712,40 @@ async def approve_deposit(callback: CallbackQuery, db: Database, config, bot=Non
         f"— Тариф: {tariff.name}\n"
         f"— Дата выплаты: {payout_date.strftime('%d.%m.%Y')}\n"
         f"— Сумма к выплате: {int(deposit.payout_amount)} сом\n"
-        f"— Реквизиты для выплаты: {deposit.payout_bank} / {deposit.payout_phone}\n"
+        f"— Реквизиты: {deposit.payout_bank} / {deposit.payout_phone}\n"
         f"— Статус: Активен ✅\n\n"
-        f"Ваш депозит зарегистрирован в нашей системе. "
-        f"В указанную дату средства поступят на ваши реквизиты. "
-        f"Спасибо что доверяете нам! 🙏"
+        f"в указанную дату средства поступят на твои реквизиты 🙏"
     )
 
     if bot:
         await bot.send_message(user.telegram_id, receipt_text, parse_mode="HTML")
 
-    await callback.answer("✅ Депозит одобрен, пользователь уведомлён")
+    await callback.answer("✅ одобрено, пользователь уведомлён")
 
 
 @router.callback_query(F.data.startswith("reject_deposit:"))
 async def reject_deposit_prompt(callback: CallbackQuery, state: FSMContext):
     deposit_id = int(callback.data.split(":")[1])
     await state.update_data(rejecting_deposit_id=deposit_id)
-    await callback.message.reply(
-        f"❌ Введите причину отклонения депозита #{deposit_id}:"
-    )
+    await callback.message.reply(f"введи причину отклонения депозита #{deposit_id}:")
     await callback.answer()
-
-
-@router.message(F.text == "📊 Мои вклады")
-async def my_deposits(message: Message, db: Database):
-    async with db.get_session() as session:
-        user_result = await session.execute(
-            select(User).where(User.telegram_id == message.from_user.id)
-        )
-        user = user_result.scalars().first()
-
-        if not user:
-            await message.answer("Пожалуйста, сначала запустите /start")
-            return
-
-        deps_result = await session.execute(
-            select(Deposit, Tariff)
-            .join(Tariff, Deposit.tariff_id == Tariff.id)
-            .where(Deposit.user_id == user.id)
-            .order_by(Deposit.created_at.desc())
-            .limit(10)
-        )
-        deposits = deps_result.all()
-
-    if not deposits:
-        await message.answer(
-            "У вас пока нет вкладов.\n\nНажмите 💰 <b>Сделать вклад</b> чтобы начать!",
-            parse_mode="HTML"
-        )
-        return
-
-    status_emoji = {
-        DepositStatus.PENDING: "⏳",
-        DepositStatus.CONFIRMED: "✅",
-        DepositStatus.REJECTED: "❌",
-        DepositStatus.PAID: "💸",
-    }
-
-    text = "📊 <b>Ваши вклады:</b>\n\n"
-    for dep, tariff in deposits:
-        emoji = status_emoji.get(dep.status, "❓")
-        text += f"{emoji} <b>{tariff.name}</b> — {int(dep.amount)} сом\n"
-        text += f"   Дата: {dep.created_at.strftime('%d.%m.%Y')}\n"
-        if dep.status == DepositStatus.CONFIRMED and dep.payout_date:
-            text += f"   Выплата: {dep.payout_date.strftime('%d.%m.%Y')} ({int(dep.payout_amount)} сом)\n"
-        if dep.status == DepositStatus.REJECTED and dep.admin_comment:
-            text += f"   Причина: {dep.admin_comment}\n"
-        text += "\n"
-
-    await message.answer(text, parse_mode="HTML")
-
-
-@router.message(F.text == "👥 Рефералы")
-async def referrals(message: Message, db: Database, config):
-    async with db.get_session() as session:
-        user_result = await session.execute(
-            select(User).where(User.telegram_id == message.from_user.id)
-        )
-        user = user_result.scalars().first()
-
-        if not user:
-            await message.answer("Сначала запустите /start")
-            return
-
-        refs_result = await session.execute(
-            select(User).where(User.referrer_id == user.id)
-        )
-        refs = refs_result.scalars().all()
-
-        req_result = await session.execute(
-            select(Setting).where(Setting.key == "refs_required")
-        )
-        req_setting = req_result.scalars().first()
-        required = int(req_setting.value) if req_setting else 5
-
-    ref_link = f"https://t.me/{(await message.bot.get_me()).username}?start=REF_{message.from_user.id}"
-    refs_count = len(refs)
-
-    text = f"👥 <b>Реферальная программа</b>\n\n"
-    text += f"🔗 Твоя ссылка:\n<code>{ref_link}</code>\n\n"
-    text += f"👤 Приглашено: <b>{refs_count}</b> из {required}\n"
-
-    if user.ref_condition_met:
-        text += "✅ Условие выполнено! Все тарифы открыты.\n"
-    else:
-        text += f"🔒 Ещё нужно: <b>{required - refs_count}</b> человек\n"
-        text += "После выполнения откроются все тарифы!\n"
-
-    if refs:
-        text += "\n<b>Твои рефералы:</b>\n"
-        for ref in refs[:10]:
-            name = ref.full_name or ref.username or "Аноним"
-            text += f"• {name} ({ref.registered_at.strftime('%d.%m')})\n"
-
-    await message.answer(text, parse_mode="HTML")
-
-
-@router.message(F.text == "👤 Профиль")
-async def profile(message: Message, db: Database):
-    async with db.get_session() as session:
-        user_result = await session.execute(
-            select(User).where(User.telegram_id == message.from_user.id)
-        )
-        user = user_result.scalars().first()
-
-        deps_result = await session.execute(
-            select(func.count(Deposit.id)).where(
-                and_(
-                    Deposit.user_id == user.id,
-                    Deposit.status == DepositStatus.CONFIRMED
-                )
-            )
-        )
-        active_count = deps_result.scalar() or 0
-
-    text = (
-        f"👤 <b>Профиль</b>\n\n"
-        f"Имя: {user.full_name or 'не указано'}\n"
-        f"Username: @{user.username or 'нет'}\n"
-        f"Регистрация: {user.registered_at.strftime('%d.%m.%Y')}\n"
-        f"Активных вкладов: {active_count}\n"
-        f"Реф. условие: {'✅ Выполнено' if user.ref_condition_met else '❌ Не выполнено'}\n"
-    )
-
-    await message.answer(text, parse_mode="HTML")
-
-
-@router.message(F.text == "❓ Помощь")
-async def help_cmd(message: Message, db: Database, config):
-    async with db.get_session() as session:
-        faq_result = await session.execute(select(FAQ).limit(5))
-        faqs = faq_result.scalars().all()
-
-        director_result = await session.execute(
-            select(Setting).where(Setting.key == "director_contact")
-        )
-        director = director_result.scalars().first()
-
-    text = "❓ <b>Часто задаваемые вопросы:</b>\n\n"
-
-    if faqs:
-        for faq in faqs:
-            text += f"<b>Q: {faq.question}</b>\nA: {faq.answer}\n\n"
-    else:
-        text += "FAQ пока не заполнен.\n\n"
-
-    director_contact = director.value if director else "@director"
-    text += f"По другим вопросам: {director_contact}"
-
-    await message.answer(text, parse_mode="HTML")
 
 
 @router.message(ChatStates.chatting)
 @router.message(F.text & ~F.text.startswith("/"))
 async def ai_chat(message: Message, state: FSMContext, db: Database, config):
+    # Skip if in deposit FSM states
+    current_state = await state.get_state()
+    deposit_states = [s.state for s in [
+        DepositStates.entering_amount,
+        DepositStates.uploading_receipt,
+        DepositStates.collecting_investor_name,
+        DepositStates.collecting_payout_bank,
+        DepositStates.collecting_payout_phone,
+    ]]
+    if current_state in deposit_states:
+        return
+
     async with db.get_session() as session:
         user_result = await session.execute(
             select(User).where(User.telegram_id == message.from_user.id)
@@ -779,18 +753,18 @@ async def ai_chat(message: Message, state: FSMContext, db: Database, config):
         user = user_result.scalars().first()
 
         if not user:
-            await message.answer("Пожалуйста, сначала запустите /start")
+            await message.answer("напиши /start чтобы начать")
             return
 
         if user.status == UserStatus.BLOCKED:
-            await message.answer("⛔ Доступ ограничен.")
+            await message.answer("⛔ доступ ограничен")
             return
 
         msgs_result = await session.execute(
             select(ChatMessage)
             .where(ChatMessage.user_id == user.id)
             .order_by(ChatMessage.created_at.desc())
-            .limit(10)
+            .limit(12)
         )
         recent_msgs = list(reversed(msgs_result.scalars().all()))
 
@@ -803,14 +777,45 @@ async def ai_chat(message: Message, state: FSMContext, db: Database, config):
             ai_messages.append({"role": role, "content": msg.text})
 
     ai_messages.append({"role": "user", "content": message.text})
-
     await save_message(db, user, message.text, "user")
 
-    ai = await get_ai_service(config)
-    response = await ai.get_response(ai_messages, context)
+    ai = get_ai_service()
+
+    # Start typing simulation while waiting for AI
+    typing_task = asyncio.create_task(
+        _keep_typing(message.bot, message.chat.id, duration=15)
+    )
+
+    try:
+        response = await ai.get_response(ai_messages, context)
+    finally:
+        typing_task.cancel()
+
+    # Extra realistic pause based on response length
+    extra_delay = min(max(len(response) / 50, 0.5), 3.0)
+    await asyncio.sleep(extra_delay)
 
     await message.answer(response)
     await save_message(db, user, response, "bot")
+
+    # If deposit intent detected, show tariffs after AI response
+    if detect_deposit_intent(message.text.lower()):
+        await asyncio.sleep(1.0)
+        await show_tariffs(message, state, db, user)
+    else:
+        await state.set_state(ChatStates.chatting)
+
+
+async def _keep_typing(bot: Bot, chat_id: int, duration: float = 15):
+    """Держит индикатор печати пока ИИ думает."""
+    try:
+        elapsed = 0.0
+        while elapsed < duration:
+            await bot.send_chat_action(chat_id, "typing")
+            await asyncio.sleep(4.5)
+            elapsed += 4.5
+    except asyncio.CancelledError:
+        pass
 
 
 def register_handlers(dp: Dispatcher):

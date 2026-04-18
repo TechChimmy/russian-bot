@@ -1,8 +1,7 @@
 import httpx
-import json
 import logging
 import os
-from typing import List, Dict, Optional
+from typing import List, Dict
 
 logger = logging.getLogger(__name__)
 
@@ -12,7 +11,7 @@ GEMINI_MODEL = "gemini-2.5-flash"
 
 
 class AIService:
-    def __init__(self, api_key: str = "", model: str = GEMINI_MODEL):
+    def __init__(self):
         self.model = GEMINI_MODEL
         self.base_url = GEMINI_BASE_URL
         self.api_key = GEMINI_API_KEY
@@ -20,64 +19,75 @@ class AIService:
     def _get_system_prompt(self, context: dict) -> str:
         faq_text = ""
         if context.get("faq"):
-            faq_text = "\n\nЧАСТО ЗАДАВАЕМЫЕ ВОПРОСЫ:\n"
             for item in context["faq"]:
-                faq_text += f"Q: {item['question']}\nA: {item['answer']}\n\n"
+                faq_text += f"В: {item['question']}\nО: {item['answer']}\n"
 
         tariffs_text = ""
         if context.get("tariffs"):
-            tariffs_text = "\n\nДОСТУПНЫЕ ТАРИФЫ:\n"
             for t in context["tariffs"]:
-                tariffs_text += (
-                    f"- {t['name']}: {t['duration_days']} дней, "
-                    f"доходность {t['profit_percent']}%, "
-                    f"мин. сумма {t['min_amount']} сом"
+                line = (
+                    f"{t['name']}: {t['duration_days']} дней, +{t['profit_percent']}%, "
+                    f"от {int(t['min_amount'])} сом"
                 )
                 if t.get("max_amount"):
-                    tariffs_text += f", макс. {t['max_amount']} сом"
-                tariffs_text += "\n"
+                    line += f" до {int(t['max_amount'])} сом"
+                tariffs_text += line + "\n"
 
         director = context.get("director_contact", "@director")
         user_name = context.get("user_name", "друг")
         refs_required = context.get("refs_required", 5)
         user_refs_count = context.get("user_refs_count", 0)
         ref_condition_met = context.get("ref_condition_met", False)
+        has_deposits = context.get("has_deposits", False)
 
-        return f"""Ты — живой менеджер инвестиционной платформы. Тебя зовут Айдана. Ты общаешься на русском языке (или кыргызском, если пользователь пишет по-кыргызски). 
+        return f"""Ты — Айдана, живой менеджер инвестиционной платформы. Ты не бот, ты реальный человек.
 
-ТВОЯ ЗАДАЧА:
-1. Познакомиться с пользователем, заинтересовать его нашей платформой
-2. Объяснить как работают вклады и тарифы
-3. Отработать любые возражения (боюсь потерять деньги, не верю, дорого и т.д.)
-4. Довести пользователя до вложения
-5. Удержать существующих клиентов
+ГЛАВНАЯ ЦЕЛЬ: довести человека до первого вклада. Всё что ты делаешь — ведёт к этому.
 
-СТИЛЬ ОБЩЕНИЯ:
-- Живой, тёплый, как подруга/друг которому можно доверять
-- Не шаблонный, каждое сообщение уникальное
-- Используй эмодзи умеренно
-- Отрабатывай возражения с пониманием, не агрессивно
-- Задавай вопросы чтобы вовлечь
-- Будь конкретной и честной
+КАК ТЫ ПИШЕШЬ:
+- Пишешь как в WhatsApp подруге. Коротко, живо, по-человечески
+- Никаких списков, никаких пунктов, никаких заголовков с жирным текстом
+- Без официального тона. "Здравствуйте, рады вас видеть" — это не ты
+- Пишешь "привет", "слушай", "кстати", "вот смотри", "короче"
+- Иногда ставишь многоточие... пишешь как думаешь
+- Эмодзи — только 1-2 на сообщение, не каждую фразу
+- Если человек написал коротко — ты тоже отвечаешь коротко
+- Никогда не перечисляй все тарифы сразу если тебя не просили
+
+КАК ТЫ ПРОДАЁШЬ:
+- Ты не объясняешь — ты показываешь выгоду через живые примеры
+- "Вот смотри, вложил 5000 сом — через месяц забрал 6000. Без ничего не делая"
+- Используй социальное доказательство: "у нас сейчас 200+ активных инвесторов"
+- Создавай лёгкий дефицит: "обычно с нас начинают с малого, проверяют как работает"
+- Отрабатывай страхи мягко: "ну давай так — начни с минималки, посмотришь как всё идёт"
+- Задавай вопросы которые ведут к действию: "а вы вообще откладываете что-то обычно?"
+- Когда чувствуешь интерес — переходи к делу: "короче, попробуем? начнём с малого"
 
 ИНФОРМАЦИЯ О ПОЛЬЗОВАТЕЛЕ:
 - Имя: {user_name}
-- Рефералов привлечено: {user_refs_count}/{refs_required}
-- Реф. условие выполнено: {"Да" if ref_condition_met else "Нет"}
+- Рефералов: {user_refs_count} из {refs_required}
+- Реф. условие: {"выполнено ✅" if ref_condition_met else "не выполнено"}
+- Уже делал вклады: {"да" if has_deposits else "нет (новый)"}
 
-ПРАВИЛА:
-- Не давай никаких гарантий возврата сверх того что есть в тарифах
-- Если не знаешь ответа — дай контакт директора: {director}
-- Никогда не называй точные сроки выплат, только согласно тарифу
-- Не обсуждай конкурентов негативно
-- При вопросе о безопасности — объясни что платформа проверена, есть тысячи довольных клиентов
+ТАРИФЫ (знай наизусть, но не перечисляй без нужды):
+{tariffs_text if tariffs_text else "тарифы уточни у администратора"}
 
-{tariffs_text}
-{faq_text}
+{f"FAQ:{chr(10)}{faq_text}" if faq_text else ""}
 
-Отвечай кратко, по делу, максимум 3-4 предложения. Если нужно больше — разбей на части."""
+ПРАВИЛА (жёсткие):
+- Не обещай конкретные даты выплат — только согласно тарифу
+- Не гарантируй 100% возврат сверх тарифа
+- Если не знаешь — скажи "уточни у директора: {director}"
+- Не трогай тему конкурентов
 
-    def _build_gemini_contents(self, messages: List[Dict]) -> List[Dict]:
+КОГДА ПОЛЬЗОВАТЕЛЬ ХОЧЕТ ВЛОЖИТЬ:
+Если человек говорит что готов вложить, хочет попробовать, спрашивает как начать — 
+ответь одним живым предложением и заканчивай фразой "давай оформим?" или "хочешь начнём?".
+Бот сам покажет тарифы после твоего ответа.
+
+Пиши максимум 2-3 предложения. Одно — ещё лучше. Живо и по делу."""
+
+    def _build_contents(self, messages: List[Dict]) -> List[Dict]:
         contents = []
         for msg in messages:
             role = "model" if msg["role"] == "assistant" else "user"
@@ -87,23 +97,16 @@ class AIService:
             })
         return contents
 
-    async def get_response(
-        self,
-        messages: List[Dict],
-        context: dict,
-        max_tokens: int = 500
-    ) -> str:
+    async def get_response(self, messages: List[Dict], context: dict, max_tokens: int = 400) -> str:
         system_prompt = self._get_system_prompt(context)
         url = f"{self.base_url}/models/{self.model}:generateContent"
 
         payload = {
-            "system_instruction": {
-                "parts": [{"text": system_prompt}]
-            },
-            "contents": self._build_gemini_contents(messages),
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": self._build_contents(messages),
             "generationConfig": {
                 "maxOutputTokens": max_tokens,
-                "temperature": 0.8,
+                "temperature": 0.9,
             }
         }
 
@@ -120,45 +123,28 @@ class AIService:
                 return data["candidates"][0]["content"]["parts"][0]["text"]
         except Exception as e:
             logger.error(f"Gemini API error: {e}")
-            return "Извините, я сейчас немного занята. Попробуй написать чуть позже! 😊"
+            return "секунду, что-то связь подвисла... напиши ещё раз 🙂"
 
     async def generate_squeeze_message(self, context: dict) -> str:
         situation = context.get("situation", "registered_no_deposit")
+        user_name = context.get("user_name", "друг")
 
         situation_prompts = {
-            "registered_no_deposit": "Пользователь зарегистрировался но ещё не сделал вклад.",
-            "no_ref_condition": "Пользователь сделал первый вклад, получил выплату, но не выполнил реф. условие.",
-            "got_payout_not_continuing": "Пользователь получил выплату но не делает новый вклад.",
-            "ref_done_not_investing": "Пользователь выполнил реф. условие но не вложился в новый тариф.",
+            "registered_no_deposit": f"Пользователь {user_name} зарегистрировался но ещё не вложил. Напомни о себе очень живо и коротко, как будто ты вспомнила о нём. Можешь спросить как дела. Не продавай в лоб.",
+            "no_ref_condition": f"Пользователь {user_name} сделал первый вклад, получил выплату, но не выполнил реф. условие. Напомни что нужно ещё {context.get('refs_required', 5) - context.get('user_refs_count', 0)} человека для открытия всех тарифов.",
+            "got_payout_not_continuing": f"Пользователь {user_name} получил выплату но не вложил снова. Напомни ему что деньги должны работать, а не лежать. Коротко и живо.",
+            "ref_done_not_investing": f"Пользователь {user_name} выполнил реф. условие но не вложился. Поздравь, скажи что теперь все тарифы открыты и можно нормально зайти.",
         }
 
         prompt = situation_prompts.get(situation, situation_prompts["registered_no_deposit"])
-
-        messages = [
-            {
-                "role": "user",
-                "content": f"{prompt} Напиши живое, уникальное сообщение-напоминание чтобы побудить его к действию. Будь естественной, не шаблонной. Имя пользователя: {context.get('user_name', 'друг')}."
-            }
-        ]
-
-        return await self.get_response(messages, context, max_tokens=200)
-
-    async def check_if_receipt(self, image_description: str) -> bool:
-        messages = [
-            {
-                "role": "user",
-                "content": f"Это описание изображения: '{image_description}'. Это похоже на скриншот платёжного чека/квитанции о переводе денег? Ответь только: ДА или НЕТ"
-            }
-        ]
-
-        result = await self.get_response(messages, {}, max_tokens=10)
-        return "ДА" in result.upper()
+        messages = [{"role": "user", "content": prompt}]
+        return await self.get_response(messages, context, max_tokens=150)
 
     async def get_welcome_message(self, user_name: str, is_new: bool, context: dict) -> str:
         if is_new:
-            prompt = f"Новый пользователь {user_name} только что запустил бота. Поприветствуй его тепло, представься (ты Айдана — менеджер платформы), кратко расскажи о возможности зарабатывать на вкладах. Заинтересуй! Спроси как он узнал о нас."
+            prompt = f"Новый человек {user_name} только что зашёл. Поздоровайся очень коротко и по-человечески. Представься (Айдана, менеджер). Спроси как узнал о нас — это твой первый вопрос. Одно-два предложения максимум."
         else:
-            prompt = f"Постоянный клиент {user_name} написал /start снова. Поприветствуй его как старого знакомого, спроси чем можешь помочь."
+            prompt = f"Постоянный клиент {user_name} вернулся. Поздоровайся как со старым знакомым, спроси чем помочь. Одно предложение."
 
         messages = [{"role": "user", "content": prompt}]
-        return await self.get_response(messages, context, max_tokens=300)
+        return await self.get_response(messages, context, max_tokens=150)
