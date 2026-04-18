@@ -152,6 +152,20 @@ async def get_context(db: Database, user: User, bot=None) -> dict:
         all_deposits = deposits_result.scalars().all()
         deposit_count = len(all_deposits)
 
+        # Все вклады юзера (для определения какие one-time тарифы уже использованы)
+        all_user_deposits_result = await session.execute(
+            select(Deposit).where(Deposit.user_id == user.id)
+        )
+        all_user_deposits = all_user_deposits_result.scalars().all()
+        used_tariff_ids = {d.tariff_id for d in all_user_deposits if str(d.status.value if hasattr(d.status, 'value') else d.status) in ("pending", "confirmed", "paid")}
+
+        # Активные реквизиты для перевода
+        from database.db import Requisite
+        req_result = await session.execute(
+            select(Requisite).where(Requisite.is_active == True)
+        )
+        active_requisites = req_result.scalars().all()
+
     # Формируем краткую историю вкладов для ИИ
     deposit_summary_parts = []
     for d in all_deposits:
@@ -188,10 +202,16 @@ async def get_context(db: Database, user: User, bot=None) -> dict:
                 "profit_percent": t.profit_percent,
                 "min_amount": t.min_amount,
                 "max_amount": t.max_amount,
+                "is_one_time": bool(t.is_one_time),
+                "already_used": t.id in used_tariff_ids,
             }
             for t in tariffs
         ],
         "faq": [{"question": f.question, "answer": f.answer} for f in faqs],
+        "requisites": [
+            {"bank": r.bank_name, "account": r.account_number, "holder": r.holder_name}
+            for r in active_requisites
+        ],
     }
 
 
