@@ -1072,27 +1072,7 @@ async def ai_chat(message: Message, state: FSMContext, db: Database, config):
 
     await message.answer(response)
     await save_message(db, user, response, "bot")
-
-    # Показываем тарифы если:
-    # 1. Пользователь прямо сказал что хочет вложить
-    # 2. ИИ позвал + пользователь согласился (контекст)
-    # 3. ИИ в своём ответе обещал показать варианты — показываем сразу
-    user_intent = detect_deposit_intent(message.text, last_bot_text)
-    ai_promised = any(p in response.lower() for p in AI_SHOW_TARIFFS_PHRASES)
-
-    # Кулдаун: если в последних 5 сообщениях бота уже показывали тарифы — не показываем снова
-    tariffs_recently_shown = False
-    tariff_marker = t("tariffs_title", user.language or "ru")
-    for msg in recent_msgs[-5:]:
-        if msg.sender == "bot" and msg.text and (tariff_marker in msg.text or "тарифы, выбирай" in msg.text or "тарифтер, танда" in msg.text):
-            tariffs_recently_shown = True
-            break
-
-    if (user_intent or ai_promised) and not tariffs_recently_shown:
-        await asyncio.sleep(1.0)
-        await show_tariffs(message, state, db, user)
-    else:
-        await state.set_state(ChatStates.chatting)
+    await state.set_state(ChatStates.chatting)
 
 
 async def _keep_typing(bot: Bot, chat_id: int, duration: float = 15):
