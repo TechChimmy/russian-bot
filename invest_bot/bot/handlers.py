@@ -753,6 +753,88 @@ async def wrong_receipt_format(message: Message, state: FSMContext, db: Database
     await message.answer(resp)
 
 
+@router.message(F.photo)
+async def freeform_receipt_photo(message: Message, state: FSMContext, db: Database, config, bot=None):
+    """Универсальный обработчик чека: ловит фото в любом состоянии (когда юзер общается через ИИ)."""
+    async with db.get_session() as session:
+        user_result = await session.execute(select(User).where(User.telegram_id == message.from_user.id))
+        user = user_result.scalars().first()
+    if not user:
+        await message.answer("напиши /start чтобы начать")
+        return
+    if user.status == UserStatus.BLOCKED:
+        await message.answer("⛔ доступ ограничен")
+        return
+
+    photo = message.photo[-1]
+    file_id = photo.file_id
+    check_hash = hashlib.md5(photo.file_unique_id.encode()).hexdigest()
+
+    # Проверка дубликата
+    async with db.get_session() as session:
+        dup_result = await session.execute(
+            select(Deposit).where(Deposit.check_hash == check_hash)
+        )
+        dup = dup_result.scalars().first()
+    if dup:
+        warn = "хм, этот чек уже был у нас в системе 🤔 проверь, может скрин не тот? пришли свежий скриншот именно твоего перевода"
+        await message.answer(warn)
+        await save_message(db, user, "[прислал фото-чек]", "user")
+        await save_message(db, user, warn, "bot")
+        return
+
+    # Сохранить в историю что пользователь прислал чек
+    await save_message(db, user, "[прислал фото-чек на проверку]", "user")
+
+    # Достаём последние сообщения для контекста админу
+    async with db.get_session() as session:
+        msgs_result = await session.execute(
+            select(ChatMessage)
+            .where(ChatMessage.user_id == user.id)
+            .order_by(ChatMessage.created_at.desc())
+            .limit(10)
+        )
+        recent = list(reversed(msgs_result.scalars().all()))
+
+    history_lines = []
+    for m in recent:
+        if not m.text:
+            continue
+        prefix = "👤" if m.sender == "user" else "🤖"
+        txt = m.text[:200]
+        history_lines.append(f"{prefix} {txt}")
+    history_block = "\n".join(history_lines) if history_lines else "(пусто)"
+
+    handle = f"@{user.username}" if user.username else (user.full_name or f"id={user.telegram_id}")
+    caption = (
+        f"📸 <b>Чек от пользователя</b>\n"
+        f"👤 {handle}\n"
+        f"🆔 {user.telegram_id}\n"
+        f"hash: <code>{check_hash[:12]}</code>\n\n"
+        f"<b>Последние сообщения:</b>\n{history_block}\n\n"
+        f"⚠️ Создать вклад вручную в админ-панели по этому чеку"
+    )
+    if len(caption) > 1024:
+        caption = caption[:1020] + "..."
+
+    if bot:
+        async with db.get_session() as session:
+            admins_result = await session.execute(select(Admin))
+            admins = admins_result.scalars().all()
+        for admin in admins:
+            try:
+                await bot.send_photo(admin.telegram_id, photo=file_id, caption=caption, parse_mode="HTML")
+            except Exception as e:
+                logger.error(f"Failed to forward receipt to admin {admin.telegram_id}: {e}")
+
+    ack = "получила чек 👍 передаю на проверку, через пару минут вернусь с подтверждением 🙏"
+    await message.answer(ack)
+    await save_message(db, user, ack, "bot")
+    await save_message(db, user,
+        "[чек передан админу на проверку. ждём подтверждения. НЕ говори 'пришли скрин' — он уже прислал. Если человек спрашивает что дальше — скажи 'жду подтверждения от проверки, скоро будет']",
+        "bot")
+
+
 @router.message(DepositStates.collecting_investor_name)
 async def collect_investor_name(message: Message, state: FSMContext, db: Database, config):
     text = message.text.strip() if message.text else ""
