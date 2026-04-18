@@ -1430,11 +1430,26 @@ async def ai_chat(message: Message, state: FSMContext, db: Database, config):
             last_bot_text = msg.text
             break
 
+    # Разделяем системные маркеры от обычных сообщений.
+    # Маркеры в [квадратных скобках] — это РЕАЛЬНЫЕ события (одобрение/отказ/выплата),
+    # их НЕЛЬЗЯ скармливать Gemini как "предыдущие реплики ассистента", иначе
+    # модель копирует формат и выдумывает события.
     ai_messages = []
+    system_events = []
     for msg in recent_msgs:
+        if not msg.text:
+            continue
+        stripped = msg.text.strip()
+        is_marker = stripped.startswith("[") and stripped.endswith("]")
+        if is_marker:
+            system_events.append(stripped[1:-1].strip())
+            continue
         role = "user" if msg.sender == "user" else "assistant"
-        if msg.text:
-            ai_messages.append({"role": role, "content": msg.text})
+        ai_messages.append({"role": role, "content": msg.text})
+
+    # Передаём события в context, чтобы они вшились в системный промт
+    if system_events:
+        context["system_events"] = system_events[-8:]
 
     ai_messages.append({"role": "user", "content": message.text})
     await save_message(db, user, message.text, "user")
