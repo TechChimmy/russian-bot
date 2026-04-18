@@ -904,6 +904,17 @@ async def approve_deposit(callback: CallbackQuery, db: Database, config, bot=Non
         except Exception as e:
             logger.error(f"notify user failed: {e}")
 
+    if user:
+        try:
+            await save_message(db, user, receipt_text, "bot")
+            await save_message(
+                db, user,
+                f"[вклад #{deposit.id} ПОДТВЕРЖДЁН администратором, статус: активен. сумма {int(deposit.amount)} сом, к выплате {int(deposit.payout_amount or 0)} сом, дата выплаты {payout_date.strftime('%d.%m.%Y')}. больше НЕ говори что проверяешь — вклад уже одобрен]",
+                "bot"
+            )
+        except Exception as e:
+            logger.error(f"save approval to history failed: {e}")
+
     await callback.answer("✅ одобрено, пользователь уведомлён")
 
 
@@ -954,6 +965,17 @@ async def process_reject_reason(message: Message, state: FSMContext, db: Databas
             await bot.send_message(user.telegram_id, txt, parse_mode="HTML")
         except Exception as e:
             logger.error(f"notify reject failed: {e}")
+
+    if user:
+        try:
+            await save_message(db, user, txt if 'txt' in locals() else f"чек #{deposit_id} отклонён", "bot")
+            await save_message(
+                db, user,
+                f"[вклад #{deposit_id} ОТКЛОНЁН администратором, причина: {reason or 'не указана'}. больше НЕ говори что проверяешь — вклад уже отклонён]",
+                "bot"
+            )
+        except Exception as e:
+            logger.error(f"save reject to history failed: {e}")
 
     await message.answer(f"❌ депозит #{deposit_id} отклонён, пользователь уведомлён")
 
