@@ -22,6 +22,24 @@ class AIService:
             for item in context["faq"]:
                 faq_text += f"В: {item['question']}\nО: {item['answer']}\n"
 
+        ref_condition_met_pre = context.get("ref_condition_met", False)
+        refs_required_pre = context.get("refs_required", 5)
+        user_refs_count_pre = context.get("user_refs_count", 0)
+        refs_left_pre = max(0, refs_required_pre - user_refs_count_pre)
+
+        if ref_condition_met_pre:
+            ref_lock_block = "✅ Реф. условие ВЫПОЛНЕНО — можешь предлагать любой доступный тариф."
+            ref_status_line = "выполнено ✅ (все тарифы открыты)"
+        else:
+            ref_status_line = f"❌ НЕ ВЫПОЛНЕНО — осталось привести {refs_left_pre} человек"
+            ref_lock_block = (
+                f"❌ У этого человека {user_refs_count_pre} рефералов из {refs_required_pre}. Реф. условие НЕ ВЫПОЛНЕНО.\n"
+                f"- Ему доступен ТОЛЬКО пробный тариф на 100 сом (1 день → 200 сом). Больше НИЧЕГО.\n"
+                f"- ЗАПРЕЩЕНО предлагать тарифы 10-дневный (1000 сом), 20-дневный (3000 сом), 30-дневный (5000+ сом). Они помечены 🔒 в списке тарифов.\n"
+                f"- Если человек просит «хочу вложить 1000» / «хочу 5000» / «давай 3000» — мягко объясни: «эти тарифы откроются когда приведёшь {refs_left_pre} друзей по своей реферальной ссылке. сейчас тебе доступен только пробный на 100 сом — попробуй его, заодно посмотришь как всё работает». ОБЯЗАТЕЛЬНО предложи реф. ссылку.\n"
+                f"- ЗАПРЕЩЕНО давать реквизиты для перевода крупных сумм. ЗАПРЕЩЕНО говорить «переводи на Мбанк ХХХХ» если сумма не 100 сом."
+            )
+
         tariffs_text = ""
         tariffs_examples = ""
         if context.get("tariffs"):
@@ -48,6 +66,12 @@ class AIService:
                         line += "\n   ⛔ ПРОБНЫЙ — человек УЖЕ им пользовался, НЕ предлагай повторно НИКОГДА"
                     else:
                         line += "\n   (пробный, доступен ТОЛЬКО 1 раз в жизни)"
+                if t.get("requires_refs") and not ref_condition_met_pre:
+                    line += (
+                        f"\n   🔒 ЗАБЛОКИРОВАН: откроется только когда пользователь приведёт "
+                        f"{refs_required_pre} рефералов (сейчас {user_refs_count_pre}, осталось {refs_left_pre}). "
+                        f"НЕ ПРЕДЛАГАЙ этот тариф и не принимай по нему чек."
+                    )
                 tariffs_text += line + "\n\n"
 
         requisites_text = ""
@@ -131,8 +155,11 @@ class AIService:
 ИНФОРМАЦИЯ О ПОЛЬЗОВАТЕЛЕ:
 - Имя: {user_name}
 - Рефералов: {user_refs_count} из {refs_required}
-- Реф. условие: {"выполнено ✅" if ref_condition_met else "не выполнено"}
+- Реф. условие: {ref_status_line}
 - Вклады: {deposit_summary}
+
+🚨🚨🚨 БЛОКИРОВКА ТАРИФОВ ПО РЕФЕРАЛАМ — ЖЕЛЕЗНОЕ ПРАВИЛО:
+{ref_lock_block}
 
 ЕГО СОХРАНЁННЫЕ РЕКВИЗИТЫ ДЛЯ ВЫПЛАТ (то что реально записано в базе):
 {user_req_block}

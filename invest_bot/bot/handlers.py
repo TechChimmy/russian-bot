@@ -285,6 +285,7 @@ async def get_context(db: Database, user: User, bot=None) -> dict:
                 "max_amount": t.max_amount,
                 "is_one_time": bool(t.is_one_time),
                 "already_used": t.id in used_tariff_ids,
+                "requires_refs": bool(t.requires_refs),
             }
             for t in tariffs
         ],
