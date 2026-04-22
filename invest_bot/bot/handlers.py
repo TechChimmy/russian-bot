@@ -1542,6 +1542,74 @@ async def ai_chat(message: Message, state: FSMContext, db: Database, config):
     await save_message(db, user, response, "bot")
     await state.set_state(ChatStates.chatting)
 
+    # Реальная эскалация админам по триггерам жалоб/вопросов требующих человека
+    try:
+        await _maybe_escalate_to_admins(message, db, user, recent_msgs)
+    except Exception as e:
+        logger.error(f"escalation failed: {e}")
+
+
+ESCALATION_TRIGGERS = [
+    # русские жалобы / тревога
+    "обман", "мошенник", "развод", "кидала", "верните", "не пришли",
+    "не пришло", "не получил", "где деньги", "где мои", "не вернули",
+    "жалоб", "директор", "руководств", "связ", "позвон", "помогите",
+    "пожалуйста помоги", "срочно", "уже неделя", "уже месяц",
+    "обещали", "обманули", "не отвечает", "что происходит", "разберит",
+    "полиц", "суд", "прокурату",
+    # кыргызские
+    "алдады", "алдаганбы", "алдамчы", "акча кана", "акчам кана",
+    "акчаны кайтар", "тушкон жок", "келбеди", "келген жок", "директор",
+    "жардам", "тез", "убада", "укуктук", "милиция", "сот",
+]
+
+
+def _has_escalation_trigger(text: str) -> bool:
+    if not text:
+        return False
+    t = text.lower()
+    return any(trig in t for trig in ESCALATION_TRIGGERS)
+
+
+async def _maybe_escalate_to_admins(message: Message, db: Database, user: User, recent_msgs):
+    """Если в сообщении пользователя есть тревожные слова — реально уведомить админов."""
+    user_text = message.text or ""
+    if not _has_escalation_trigger(user_text):
+        return
+
+    # Анти-спам: не чаще 1 раза в 30 минут на пользователя
+    from datetime import datetime as _dt, timedelta as _td
+    if not hasattr(_maybe_escalate_to_admins, "_last_alert"):
+        _maybe_escalate_to_admins._last_alert = {}
+    last = _maybe_escalate_to_admins._last_alert.get(user.id)
+    if last and (_dt.utcnow() - last) < _td(minutes=30):
+        return
+    _maybe_escalate_to_admins._last_alert[user.id] = _dt.utcnow()
+
+    # Собираем последние 8 чистых сообщений (без [маркеров])
+    history_lines = []
+    for m in recent_msgs[-12:]:
+        if not m.text:
+            continue
+        s = m.text.strip()
+        if s.startswith("[") and s.endswith("]"):
+            continue
+        prefix = "👤" if m.sender == "user" else "🤖"
+        history_lines.append(f"{prefix} {' '.join(s.split())[:160]}")
+    history_lines.append(f"👤 {' '.join(user_text.split())[:160]}")
+    history_block = "\n".join(history_lines[-8:]) if history_lines else "(пусто)"
+
+    handle = f"@{user.username}" if user.username else (user.full_name or f"id={user.telegram_id}")
+    alert = (
+        f"🚨 <b>Юзер требует внимания</b>\n"
+        f"👤 {handle}\n"
+        f"🆔 <code>{user.telegram_id}</code>\n"
+        f"💬 Триггер: <i>{user_text[:200]}</i>\n\n"
+        f"<b>Последние сообщения:</b>\n{history_block}\n\n"
+        f"Открой чат с пользователем и ответь напрямую."
+    )
+    await notify_admins(message.bot, db, alert)
+
 
 async def _keep_typing(bot: Bot, chat_id: int, duration: float = 15):
     """Держит индикатор печати пока ИИ думает."""
