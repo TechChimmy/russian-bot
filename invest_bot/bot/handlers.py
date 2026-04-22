@@ -244,17 +244,41 @@ async def get_context(db: Database, user: User, bot=None) -> dict:
         )
         active_requisites = req_result.scalars().all()
 
-    # Формируем краткую историю вкладов для ИИ
+    # Формируем подробную историю вкладов для ИИ — с датами и статусом выплаты
+    from datetime import datetime as _dt
+    _now = _dt.utcnow()
     deposit_summary_parts = []
     for d in all_deposits:
-        status_text = {
-            "pending": "⏳ ожидает проверки",
-            "confirmed": "✅ активен",
-            "rejected": "❌ отклонён",
-            "paid": "💸 выплачен",
-        }.get(str(d.status.value if hasattr(d.status, 'value') else d.status), str(d.status))
-        deposit_summary_parts.append(f"{int(d.amount)} сом — {status_text}")
-    deposit_summary = "; ".join(deposit_summary_parts) if deposit_summary_parts else "нет вкладов"
+        st = str(d.status.value if hasattr(d.status, 'value') else d.status)
+        amt = int(d.amount)
+        payout_amt = int(d.payout_amount or 0)
+        created = d.created_at.strftime('%d.%m.%Y') if d.created_at else '?'
+        if st == "pending":
+            deposit_summary_parts.append(
+                f"вклад #{d.id}: {amt} сом, создан {created} — ⏳ ОЖИДАЕТ ПРОВЕРКИ АДМИНОМ. ВЫПЛАТЫ ЕЩЁ НЕ БЫЛО."
+            )
+        elif st == "rejected":
+            deposit_summary_parts.append(
+                f"вклад #{d.id}: {amt} сом, создан {created} — ❌ ОТКЛОНЁН. ВЫПЛАТЫ НЕ БУДЕТ."
+            )
+        elif st == "confirmed":
+            pd = d.payout_date.strftime('%d.%m.%Y') if d.payout_date else '?'
+            if d.payout_date and d.payout_date <= _now:
+                deposit_summary_parts.append(
+                    f"вклад #{d.id}: {amt} сом → к выплате {payout_amt} сом, дата выплаты {pd} — ✅ АКТИВЕН, СРОК ПОДОШЁЛ, но админ ещё НЕ отметил выплату как отправленную (paid_at пустой). Скажи: 'передаю директору, он перепроверит и переведёт в течение дня'."
+                )
+            else:
+                deposit_summary_parts.append(
+                    f"вклад #{d.id}: {amt} сом → к выплате {payout_amt} сом, дата выплаты {pd} — ✅ АКТИВЕН, ЕЩЁ НЕ ВРЕМЯ. Никаких выплат пока не было."
+                )
+        elif st == "paid":
+            paid = d.paid_at.strftime('%d.%m.%Y') if d.paid_at else '?'
+            deposit_summary_parts.append(
+                f"вклад #{d.id}: {amt} сом → 💸 ВЫПЛАЧЕНО {payout_amt} сом {paid} (это уже произошло, можно подтверждать клиенту)."
+            )
+        else:
+            deposit_summary_parts.append(f"вклад #{d.id}: {amt} сом — {st}")
+    deposit_summary = " || ".join(deposit_summary_parts) if deposit_summary_parts else "нет вкладов"
 
     ref_link = ""
     if bot is not None:
